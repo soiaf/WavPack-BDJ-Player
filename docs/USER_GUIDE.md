@@ -12,6 +12,7 @@ storage, so an album you've played once starts instantly next time.
     WVPLAYER-01 ... WVPLAYER-10   ten disc folders ("slots"), no music yet
     wvlibrary.jar                 the library tool: run it after adding music (needs Java 11 or later)
     make-library.bat              Windows: drag a disc folder onto this to run the tool
+    make-library.sh               Linux and macOS: the same, from a terminal
     README.md                     this guide
 
 Each slot has its own disc ID, so a player keeps a separate library for each.
@@ -54,6 +55,31 @@ that slot's old library the first time the new disc goes in.
 If you get *"'java' is not recognized"*, Java isn't on the PATH. Give the full path
 instead, e.g. `"C:\Program Files\Java\jdk-17\bin\java.exe" -jar wvlibrary.jar WVPLAYER-01`.
 
+## Making a disc (Linux)
+
+The steps are the same as on Windows, with two differences.
+
+**Running the library tool.** It needs Java 11 or later. If `java -version` says
+it isn't installed, install it from your distribution, for example:
+
+    sudo apt install default-jre-headless              # Debian, Ubuntu, Mint
+    sudo dnf install java-latest-openjdk-headless      # Fedora
+    sudo pacman -S jre-openjdk-headless                # Arch
+
+Then, in the folder you unzipped the release into:
+
+    sh make-library.sh WVPLAYER-01
+
+(or `java -jar wvlibrary.jar WVPLAYER-01`, which does the same).
+
+**Making the ISO.** Blu-ray players need the ISO's file system to be UDF 2.50,
+and the usual Linux tools (`genisoimage`, `mkisofs`, `xorriso`, K3b) can't make
+that. The simplest way is to run ImgBurn under [Wine](https://www.winehq.org)
+(for example `sudo apt install wine`, then run the installer you downloaded
+from ImgBurn's site with `wine`) and follow
+step 4 above with the same settings. In ImgBurn your Linux folders are under
+drive `Z:`.
+
 ## Player set-up
 
 The disc keeps decoded music in the player's **BD-Live storage** (local storage).
@@ -80,9 +106,11 @@ the album list appears straight away on every insert.
 
 ## Playing
 
+![The player's track list while an album plays](images/player-tracklist.png)
+
 | Remote | Action |
 |---|---|
-| UP / DOWN | move through albums / tracks |
+| UP / DOWN | move through albums / tracks (UP at the top jumps to the end, DOWN at the end back to the top; small arrows above or below a long list show there's more that way) |
 | OK | open an album; play from the selected track (continues through the album) |
 | POPUP MENU, red key, or the "Back to albums" row | back to the album list (music keeps playing) |
 | LEFT / RIGHT | previous / next track while playing (LEFT restarts the current track if more than 3 s in) |

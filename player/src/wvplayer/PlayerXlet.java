@@ -2040,6 +2040,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 }
                 y += 48;
             }
+            scrollArrows(first, rows, total);
             paintMiniPlaying(110, 880);
         }
 
@@ -2087,7 +2088,18 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 }
                 y += 48;
             }
+            scrollArrows(first, rows, n);
             paintMiniPlaying(110, 880);
+        }
+
+        /** Small arrows above/below a list when there are more rows that way. */
+        private void scrollArrows(int first, int rows, int total) {
+            int ax = 1765, top = 246, bot = 280 + 48 * (rows - 1) + 12;
+            g.setColor(new Color(150, 170, 210));
+            if (first > 0) g.fillPolygon(new int[] { s(ax - 14), s(ax + 14), s(ax) },
+                                         new int[] { s(top - 14), s(top - 14), s(top - 34) }, 3);
+            if (first + rows < total) g.fillPolygon(new int[] { s(ax - 14), s(ax + 14), s(ax) },
+                                                    new int[] { s(bot + 14), s(bot + 14), s(bot + 34) }, 3);
         }
 
         /** Playing track summary under the cover. */

@@ -13,6 +13,8 @@ through the player's normal Blu-ray audio path: full quality, gapless, one chapt
 per track. Playback starts a couple of seconds after you pick a track. The rest of
 the album is decoded in the background while you listen.
 
+![The player's track list while an album plays](docs/images/player-tracklist.png)
+
 ## Features
 
 - Albums and tracks with cover art, browsed with the remote
@@ -44,7 +46,7 @@ are ordinary unprotected BD-ROM (BDMV) discs.
 ## Using it
 
 Download a ready-made package from the **Releases** page. It holds ten empty disc
-folders, the PC library tool and a Windows helper. Then follow
+folders, the PC library tool, and helper scripts for Windows and Linux. Then follow
 **[the user guide](docs/USER_GUIDE.md)**:
 
 1. Copy your music (in `Artist\Album\` folders) into a disc folder.
@@ -124,11 +126,13 @@ plays. That makes it useful for checking a new player.
 | `player/src` | the disc program: user interface, playback, background chunk writer, storage management |
 | `player/tools` | the PC library tool (`MakeLibrary`), and the build-time tool for the silent clip |
 | `player/windows` | `make-library.bat` (drag a disc folder onto it) |
+| `player/linux` | `make-library.sh` (the same, for Linux and macOS) |
 | `bdclip/src` | MPEG-2 transport stream writer (LPCM + video, Blu-ray clip info and playlists, resumable chunks) and the resampler |
 | `bench` | the benchmark disc |
 | `tools` | Python build tools: disc folder writer, BD-J signer, Java 1.3 class converter, BD-J API checker |
 | `compilestub` | a minimal `StringBuilder`, so string concatenation compiles to code the Java 1.3 conversion can handle |
 | `assets` | the Roboto Mono font used on the disc |
+| `docs` | the user guide, and the screenshot used in it and here |
 
 ## Credits and licences
 
