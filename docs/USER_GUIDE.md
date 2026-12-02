@@ -123,7 +123,14 @@ the album list appears straight away on every insert.
   briefly and carries on.
 * The album list shows how much of each album is decoded (**"45%"**), and
   **"ready"** once all of it is.
-* After a minute without key presses, a large "now playing" view appears.
+* After a minute without key presses, a "now playing" view appears: the cover and
+  track details, drifting slowly around the screen so nothing stays in one place.
+  It stays while the music is paused (the time then reads "paused").
+* With nothing playing (before you start, after an album ends, or after STOP),
+  the screen goes black after five minutes without key presses, with a small dim
+  label moving around. This protects plasma and OLED TVs from burn-in.
+* When either of these is showing, the first key press only brings the screen
+  back; it doesn't do anything else.
 
 The menu at the bottom of the album list has:
 

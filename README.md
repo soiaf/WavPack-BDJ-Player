@@ -26,6 +26,8 @@ the album is decoded in the background while you listen.
   starts instantly next time. When storage fills up, the album played longest ago
   is released.
 - Optional "decode all albums in the background" mode
+- Burn-in protection: the now-playing view drifts slowly around the screen, and a
+  screensaver appears after five minutes with nothing playing
 - Diagnostic messages that can be switched on and off from the menu
 
 ## Players

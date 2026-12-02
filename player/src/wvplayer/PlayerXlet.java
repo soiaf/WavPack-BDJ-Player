@@ -641,6 +641,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         diag = true;                                      // show what led up to it
         System.out.println("[WvPlayer] " + msg);
         repaint();
+        background(new Runnable() { public void run() { startClock(); } });   // for the screensaver
     }
 
     /* ================================================================ albums */
@@ -1188,7 +1189,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     public void keyTyped(KeyEvent e) {}
 
     private synchronized void handleKey(int k) {
-        boolean wasIdle = idleView();
+        boolean wasIdle = idleView() || saverView();
         lastKey = System.currentTimeMillis();
         if (wasIdle) {
             repaint();
@@ -1690,6 +1691,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             public void run() {
                 while (!cancel) {
                     try {
+                        saverTick(System.currentTimeMillis());   // before anything that can skip the tick
                         Player p = player;
                         if (p == null || playLib == null || !baseKnown) {
                             toastExpiry();
@@ -1897,12 +1899,38 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         }
     }
 
+    private long clockMoved;
+    private volatile boolean saverShown;
+    private long saverMoved;
+
+    /** Turns the screensaver on and off, and moves its label once a second. Runs on every clock
+     *  tick: nothing may be playing (the clock's position code then skips its repaints). */
+    private void saverTick(long nowMs) {
+        if (screen == null) return;
+        boolean sv = saverView();
+        if (sv != saverShown) {
+            saverShown = sv;
+            screen.repaint();
+            return;
+        }
+        if (!sv) return;
+        long nowS = nowMs / 1000;
+        if (nowS == saverMoved) return;
+        saverMoved = nowS;
+        int[] a = saverPos(nowMs - 1000), b = saverPos(nowMs);
+        int w = screen.getWidth() > 0 ? screen.getWidth() : 1920;
+        double k = w / 1920.0;
+        int x = Math.min(a[0], b[0]) - 4, y = Math.min(a[1], b[1]) - 4;
+        int rw = Math.abs(a[0] - b[0]) + 520 + 8, rh = Math.abs(a[1] - b[1]) + 110 + 8;
+        screen.repaint((int) (x * k), (int) (y * k), (int) Math.ceil(rw * k), (int) Math.ceil(rh * k));
+    }
+
     private void clockRepaint(long nowMs) {
         if (screen == null) return;
         toastExpiry();
+        if (saverShown) return;                           // saverTick() looks after the screensaver
         boolean idle = idleView();
-        long step = idle ? (nowMs / 60000) % 4 : 0;     // the now-playing view moves each minute
-        String view = state + "/" + playing + "/" + idle + "/" + step + "/" + waitingFor;
+        String view = state + "/" + playing + "/" + idle + "/" + waitingFor + "/" + paused();
         long sec = (long) position;
         if (!view.equals(clockView) || nowMs - clockFull > 5000) {
             clockView = view;
@@ -1911,15 +1939,22 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             screen.repaint();
             return;
         }
-        if (sec == clockSec) return;
-        clockSec = sec;
         int w = screen.getWidth() > 0 ? screen.getWidth() : 1920;
         double k = w / 1920.0;
-        if (idle) {                                       // bar + time in the now-playing view
-            int x0 = 140 + ((step == 1 || step == 2) ? 60 : 0);
-            int y0 = 130 + ((step >= 2) ? 40 : 0);
-            screen.repaint((int) (x0 * k), (int) ((y0 + 415) * k), (int) ((1920 - x0) * k), (int) (95 * k));
-        } else {                                          // "Playing ..." under the cover
+        if (idle) {                                       // the moving block: old and new place, each second
+            long nowS = nowMs / 1000;
+            if (nowS == clockMoved) return;
+            clockMoved = nowS;
+            int[] a = npPos(nowMs - 1000, npCover), b = npPos(nowMs, npCover);
+            int bw = npCover ? NP_W_COVER : NP_W_TEXT, bh = NP_H;
+            int x = Math.min(a[0], b[0]) - 4, y = Math.min(a[1], b[1]) - 4;
+            int rw = Math.abs(a[0] - b[0]) + bw + 8, rh = Math.abs(a[1] - b[1]) + bh + 8;
+            screen.repaint((int) (x * k), (int) (y * k), (int) Math.ceil(rw * k), (int) Math.ceil(rh * k));
+            return;
+        }
+        if (sec == clockSec) return;
+        clockSec = sec;
+        {                                          // "Playing ..." under the cover
             screen.repaint((int) (100 * k), (int) (848 * k), (int) (620 * k), (int) (100 * k));
         }
     }
@@ -1940,11 +1975,49 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private volatile long lastMove = 0;
     private volatile double lastPos = -1;
 
+    /** Now-playing view: a minute after the last key, while a track is loaded (playing or paused). */
     private boolean idleView() {
         long now = System.currentTimeMillis();
         return playing >= 0 && playLib != null && (state == S_ALBUMS || state == S_TRACKS)
-               && now - lastKey > IDLE_MS && now - lastMove < 3000;
+               && now - lastKey > IDLE_MS;
     }
+
+    static final long SAVER_MS = 5 * 60000;
+
+    /** Screensaver: five minutes after the last key, on any other screen. */
+    private boolean saverView() {
+        return !idleView() && System.currentTimeMillis() - lastKey > SAVER_MS;
+    }
+
+    private boolean paused() {
+        return playing >= 0 && !starved && waitingFor < 0 && System.currentTimeMillis() - lastMove > 3000;
+    }
+
+    /** Position along 0..range that moves at speed px/s and bounces at the ends. */
+    static long testShift;   // test only: moves the clock for the bouncing views
+
+    static int bounce(long nowMs, int speed, int range, int phase) {
+        if (range <= 0) return 0;
+        nowMs += testShift;
+        long d = (nowMs / 1000 * speed + phase) % (2L * range);
+        return (int) (d < range ? d : 2L * range - d);
+    }
+
+    static final int NP_W_COVER = 1410, NP_W_TEXT = 1200, NP_H = 600;
+
+    /** Top-left corner of the moving now-playing block, in 1920x1080 units. */
+    private int[] npPos(long nowMs, boolean cover) {
+        int w = cover ? NP_W_COVER : NP_W_TEXT;
+        return new int[] { 96 + bounce(nowMs, 2, 1920 - 192 - w, 0),       // inside the 90% title-safe area
+                           54 + bounce(nowMs, 1, 1080 - 108 - NP_H, 170) };
+    }
+
+    private int[] saverPos(long nowMs) {
+        return new int[] { 96 + bounce(nowMs, 3, 1920 - 192 - 520, 0),
+                           54 + bounce(nowMs, 2, 1080 - 108 - 110, 300) };
+    }
+
+    private boolean npCover;   // whether the last now-playing paint had a cover (for repaint areas)
 
     private String playingCoverKey() {
         String pl = Layout.five(playAlbum.playlistId());
@@ -1968,9 +2041,10 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             int w = getWidth() > 0 ? getWidth() : 1920;
             k = w / 1920.0;
             g = gr;
-            g.setColor(new Color(14, 16, 26));
+            g.setColor(saverView() ? Color.black : new Color(14, 16, 26));   // black: OLED pixels off
             g.fillRect(0, 0, w, getHeight() > 0 ? getHeight() : 1080);
             if (idleView()) paintNowPlaying();
+            else if (saverView()) { paintSaver(); return; }
             else if (state == S_ALBUMS) paintAlbums();
             else if (state == S_TRACKS) paintTracks();
             else paintStatus();
@@ -2120,32 +2194,41 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         }
 
         /** Large cover + track details; drifts a little every minute so nothing burns into the TV. */
+        /** Cover + track details as one block that drifts slowly round the screen (2 px/s across,
+         *  1 px/s down, bouncing at the edges), so nothing stays in one place on the TV. */
         private void paintNowPlaying() {
             Library.Track t = playLib.tracks[playing];
-            int step = (int) ((System.currentTimeMillis() / 60000) % 4);
-            int dx = (step == 1 || step == 2) ? 60 : 0;
-            int dy = (step >= 2) ? 40 : 0;
-            int x0 = 140 + dx, y0 = 130 + dy;
-            Art.Pic cover = art.peek(playingCoverKey(), s(780));
+            Art.Pic cover = art.peek(playingCoverKey(), s(600));
+            npCover = cover != null;
+            int[] p = npPos(System.currentTimeMillis(), npCover);
+            int x0 = p[0], y0 = p[1];
             int tx = x0;
             if (cover != null) {
-                g.drawImage(cover.img, s(x0) + (s(780) - cover.w) / 2, s(y0), cover.w, cover.h, null);
-                tx = x0 + 840;
+                g.drawImage(cover.img, s(x0) + (s(600) - cover.w) / 2, s(y0) + (s(600) - cover.h) / 2, cover.w, cover.h, null);
+                tx = x0 + 650;
             }
-            int y = y0 + 120;
+            int y = y0 + 70;
             text((playing + 1) + " / " + playLib.tracks.length, tx, y, 28, new Color(150, 170, 210), 20);
             y += 80;
-            text(t.display(), tx, y, 52, Color.white, cover != null ? 26 : 50);
+            text(t.display(), tx, y, 52, Color.white, cover != null ? 26 : 42);
             y += 70;
             String who = (t.artist != null) ? t.artist : (playLib.artist != null ? playLib.artist : playAlbum.artist);
-            text(who, tx, y, 34, new Color(205, 205, 210), cover != null ? 38 : 70);
+            text(who, tx, y, 34, new Color(205, 205, 210), cover != null ? 38 : 60);
             y += 54;
             String alb = (t.album != null) ? t.album : (playLib.album != null ? playLib.album : playAlbum.title);
-            text(alb, tx, y, 30, new Color(150, 170, 210), cover != null ? 42 : 76);
+            text(alb, tx, y, 30, new Color(150, 170, 210), cover != null ? 42 : 66);
             y += 110;
             double el = Math.max(0, position - t.offsetSec);
             bar(tx, y, 760, 10, el / Math.max(1, t.durationSec));
-            text(mmss(el) + " / " + mmss(t.durationSec), tx, y + 60, 30, new Color(205, 205, 210), 20);
+            text(mmss(el) + " / " + mmss(t.durationSec) + (paused() ? "   ·   paused" : ""),
+                 tx, y + 60, 30, new Color(205, 205, 210), 40);
+        }
+
+        /** Screensaver: black, with a small dim label drifting round the screen. */
+        private void paintSaver() {
+            int[] p = saverPos(System.currentTimeMillis());
+            text("WavPack player", p[0], p[1] + 40, 34, new Color(80, 90, 120), 30);
+            text("press any key", p[0], p[1] + 90, 26, new Color(60, 68, 95), 30);
         }
 
         private void paintLog() {
