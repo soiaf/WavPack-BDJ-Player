@@ -19,6 +19,9 @@ class Tags {
     long coverOffset = -1;
     int coverLength = 0;
 
+    /** Longest lyrics tag kept. 0 on the player (lyrics come from the library tool's file); the PC tool raises it. */
+    static int lyricsLimit = 0;
+
     String get(String key) {
         return (String) text.get(key);
     }
@@ -71,7 +74,16 @@ class Tags {
                 if (vlen < 0 || valuePos + vlen > end) break;
                 String k = key.toString().toLowerCase();
                 int type = (flags >> 1) & 3;   // 0 text, 1 binary, 2 external
-                if (type == 0 && vlen <= 4096) {
+                boolean lyr = k.equals("lyrics") || k.equals("unsyncedlyrics") || k.equals("unsynced lyrics");
+                if (type == 0 && lyr && vlen <= lyricsLimit) {
+                    byte[] v = new byte[vlen];               // PC tool only (lyricsLimit is 0 on the player)
+                    f.seek(valuePos);
+                    f.readFully(v);
+                    String s = new String(v, "UTF-8");
+                    int nul = s.indexOf('\0');
+                    if (nul >= 0) s = s.substring(0, nul);
+                    t.text.put("lyrics", s);
+                } else if (type == 0 && !lyr && vlen <= 4096) {
                     byte[] v = new byte[vlen];
                     f.seek(valuePos);
                     f.readFully(v);

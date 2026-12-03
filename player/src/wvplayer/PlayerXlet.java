@@ -127,6 +127,12 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private volatile long lastKey = System.currentTimeMillis();
     static final long IDLE_MS = 60000;
 
+    // lyrics (lyrics/NNNNN.txt from the PC tool)
+    private volatile boolean showLyrics = true;
+    private final Hashtable lyricsAlbums = new Hashtable();   // playlist name -> path, albums that have lyrics
+    private final Hashtable lyricsCache = new Hashtable();    // playlist name -> Lyrics (the open and the playing album)
+    static final long LYRICS_MS = 5000;                       // timed lyrics come up this soon
+
     // background decoding
     private final Object wlock = new Object();
     private Job pending;
@@ -141,7 +147,8 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     static final String A_BACK = "‹  Back to albums", A_ALL = "Decode all albums in the background",
                         A_ALL_STOP = "Stop decoding in the background", A_REMOVE = "Remove library from this player",
-                        A_DIAG_ON = "Show diagnostic messages", A_DIAG_OFF = "Hide diagnostic messages";
+                        A_DIAG_ON = "Show diagnostic messages", A_DIAG_OFF = "Hide diagnostic messages",
+                        A_LYR_ON = "Show lyrics", A_LYR_OFF = "Hide lyrics";
 
     /* ================================================================ Xlet */
 
@@ -230,6 +237,12 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             for (int i = 0; cv != null && i < cv.length; i++) {
                 int tab = cv[i].indexOf('\t');
                 if (tab > 0) covers.put(cv[i].substring(0, tab), coverDir + "/" + cv[i].substring(tab + 1));
+            }
+            String lyrDir = vfsRoot + "/BDMV/JAR/00000/vfs/lyrics";
+            String[] ly = readLines(lyrDir + "/index.txt");
+            for (int i = 0; ly != null && i < ly.length; i++) {
+                String pl = ly[i].trim();
+                if (pl.length() > 0) lyricsAlbums.put(pl, lyrDir + "/" + pl + ".txt");
             }
             if (catalog.albums.length == 0) {
                 fail("The library is empty");
@@ -1151,6 +1164,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             return;
         }
         viewAlbum = al;
+        lyricsOf(al);
         trackSel = 1;
         if (playAlbum == al && playing >= 0) trackSel = rowOfTrack(playing);
         state = S_TRACKS;
@@ -1171,8 +1185,11 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private String[] albumActions() {
         boolean all = readyCount() >= catalog.albums.length;
         String d = diag ? A_DIAG_OFF : A_DIAG_ON;
-        if (all) return new String[] { A_REMOVE, d };
-        return new String[] { decodeAll ? A_ALL_STOP : A_ALL, A_REMOVE, d };
+        String l = showLyrics ? A_LYR_OFF : A_LYR_ON;
+        boolean lyr = !lyricsAlbums.isEmpty();
+        if (all) return lyr ? new String[] { l, A_REMOVE, d } : new String[] { A_REMOVE, d };
+        return lyr ? new String[] { l, decodeAll ? A_ALL_STOP : A_ALL, A_REMOVE, d }
+                   : new String[] { decodeAll ? A_ALL_STOP : A_ALL, A_REMOVE, d };
     }
 
     /* ================================================================ keys */
@@ -1250,6 +1267,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private void albumAction(String a) {
         if (a == A_DIAG_ON || a == A_DIAG_OFF) {
             setDiag(a == A_DIAG_ON);
+        } else if (a == A_LYR_ON || a == A_LYR_OFF) {
+            setLyrics(a == A_LYR_ON);
+            repaint();
         } else if (a == A_ALL) {
             decodeAll = true;
             notice("Decoding all albums in the background (playing a track takes priority)");
@@ -1299,6 +1319,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
      * its start, waits until that chunk is enabled, then plays (or jumps).
      */
     private void play(Library lib, Catalog.Album al, int track, int seq) {
+        lyricsOf(al);
         Layout L;
         try {
             L = layout(al);
@@ -1719,7 +1740,13 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                         if (cur >= 0 && playing >= 0) playing = cur;
                         if (!starved) followPosition(position);
                         clockRepaint(nowMs);
-                        Thread.sleep(500);
+                        long nap = 500;
+                        Lyrics.Track ly = timedLyricsShown();
+                        if (ly != null && !paused()) {
+                            double next = ly.untilNext(elapsed());
+                            if (next >= 0) nap = Math.max(40, Math.min(500, (long) (next * 1000) + 20));
+                        }
+                        Thread.sleep(nap);
                     } catch (Throwable t) {
                         try { Thread.sleep(500); } catch (InterruptedException e) { }
                     }
@@ -1856,6 +1883,65 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             File f = new File(budaDir, "wvdiag.txt");
             if (f.exists()) diag = new String(readAll(f.getPath())).trim().equals("1");
         } catch (Throwable t) { }
+        try {
+            File f = new File(budaDir, "wvlyrics.txt");
+            if (f.exists()) showLyrics = !new String(readAll(f.getPath())).trim().equals("0");
+        } catch (Throwable t) { }
+    }
+
+    private void setLyrics(boolean on) {
+        showLyrics = on;
+        try {
+            writeFile(new File(budaDir, "wvlyrics.txt"), (on ? "1\n" : "0\n").getBytes());
+        } catch (Throwable t) { }
+    }
+
+    /** The album's lyrics, read from the disc the first time (null if it has none). Keeps the open and the playing album. */
+    private Lyrics lyricsOf(Catalog.Album al) {
+        if (al == null) return null;
+        String pl = Layout.five(al.playlistId());
+        Lyrics L = (Lyrics) lyricsCache.get(pl);
+        if (L != null || !lyricsAlbums.containsKey(pl)) return L;
+        try {
+            L = Lyrics.read((String) lyricsAlbums.get(pl));
+        } catch (Throwable t) {
+            log("lyrics " + pl + ": " + t);
+            lyricsAlbums.remove(pl);
+            return null;
+        }
+        String keepA = viewAlbum != null ? Layout.five(viewAlbum.playlistId()) : "";
+        String keepB = playAlbum != null ? Layout.five(playAlbum.playlistId()) : "";
+        java.util.Enumeration e = lyricsCache.keys();
+        while (e.hasMoreElements()) {
+            Object k = e.nextElement();
+            if (!k.equals(keepA) && !k.equals(keepB)) lyricsCache.remove(k);
+        }
+        lyricsCache.put(pl, L);
+        return L;
+    }
+
+    /** Lyrics of the track playing now, if any are loaded (never reads the disc). */
+    private Lyrics.Track lyricsNow() {
+        int p = playing;
+        Library lib = playLib;
+        Catalog.Album al = playAlbum;
+        if (p < 0 || lib == null || al == null || p >= lib.tracks.length) return null;
+        Lyrics L = (Lyrics) lyricsCache.get(Layout.five(al.playlistId()));
+        return L == null ? null : L.get(lib.tracks[p].name);
+    }
+
+    /** Timed lyrics of the track playing now, if they are switched on. */
+    private Lyrics.Track timedLyricsShown() {
+        if (!showLyrics) return null;
+        Lyrics.Track t = lyricsNow();
+        return (t != null && t.timed) ? t : null;
+    }
+
+    /** Seconds into the track playing now. */
+    private double elapsed() {
+        Library lib = playLib;
+        int p = playing;
+        return (lib == null || p < 0 || p >= lib.tracks.length) ? 0 : Math.max(0, position - lib.tracks[p].offsetSec);
     }
 
     private void setDiag(boolean on) {
@@ -1930,7 +2016,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         toastExpiry();
         if (saverShown) return;                           // saverTick() looks after the screensaver
         boolean idle = idleView();
-        String view = state + "/" + playing + "/" + idle + "/" + waitingFor + "/" + paused();
+        Lyrics.Track ly = timedLyricsShown();
+        String view = state + "/" + playing + "/" + idle + "/" + waitingFor + "/" + paused()
+                      + "/" + (ly != null ? ly.lineAt(elapsed()) : -2);
         long sec = (long) position;
         if (!view.equals(clockView) || nowMs - clockFull > 5000) {
             clockView = view;
@@ -1979,7 +2067,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private boolean idleView() {
         long now = System.currentTimeMillis();
         return playing >= 0 && playLib != null && (state == S_ALBUMS || state == S_TRACKS)
-               && now - lastKey > IDLE_MS;
+               && now - lastKey > (timedLyricsShown() != null ? LYRICS_MS : IDLE_MS);
     }
 
     static final long SAVER_MS = 5 * 60000;
@@ -2115,7 +2203,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 y += 48;
             }
             scrollArrows(first, rows, total);
-            paintMiniPlaying(110, 880);
+            paintMiniPlaying(110, 880, false);
         }
 
         private void paintTracks() {
@@ -2132,6 +2220,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                  110, 162, 26, new Color(150, 170, 210), 110);
 
             boolean thisPlaying = (playLib == lib && playing >= 0);
+            Lyrics albumLyrics = (Lyrics) lyricsCache.get(Layout.five(al.playlistId()));
             String key = thisPlaying ? playingCoverKey() : albumCoverKey(al);
             Art.Pic c = art.peek(key, s(560));
             if (c != null) g.drawImage(c.img, s(110) + (s(560) - c.w) / 2, s(230), c.w, c.h, null);
@@ -2157,13 +2246,14 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                     text((t + 1 < 10 ? " " : "") + (t + 1) + "  " + tr.display(), listX, y, 28, col, 56);
                     String d = tr.error != null ? "unreadable" : tr.durationSec > 0 ? mmss(tr.durationSec) : "";
                     text(d, 1700, y, 28, col, 12);
+                    if (!showLyrics && albumLyrics != null && albumLyrics.get(tr.name) != null) note(1650, y - 2, 26, new Color(150, 170, 210));
                     if (thisPlaying && t == playing) text(">", listX - 40, y, 30, new Color(120, 230, 140), 2);
                     if (waitLib == lib && t == waitingFor) text("…", listX - 40, y, 30, new Color(255, 210, 90), 2);
                 }
                 y += 48;
             }
             scrollArrows(first, rows, n);
-            paintMiniPlaying(110, 880);
+            paintMiniPlaying(110, 880, true);
         }
 
         /** Small arrows above/below a list when there are more rows that way. */
@@ -2177,7 +2267,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         }
 
         /** Playing track summary under the cover. */
-        private void paintMiniPlaying(int x, int y) {
+        private void paintMiniPlaying(int x, int y, boolean room) {
             Library wl = waitLib;
             int wf = waitingFor;
             if (wf >= 0 && wl != null && wf < wl.tracks.length) {
@@ -2186,6 +2276,22 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             }
             if (playing < 0 || playLib == null) return;
             Library.Track t = playLib.tracks[playing];
+            Lyrics.Track ly = timedLyricsShown();
+            int li = ly != null ? ly.lineAt(elapsed()) : -1;
+            if (li >= 0 && ly.text[li].length() > 0) {
+                String cur = ly.text[li];
+                if (room) {                               // track list: this line and the next
+                    text(cur, x, y - 50, fit(cur, 30, 20, 560), LYR_LIT, 70);
+                    if (li + 1 < ly.text.length) text(ly.text[li + 1], x, y - 8, fit(ly.text[li + 1], 26, 20, 560), LYR_DIM, 70);
+                } else {
+                    text(cur, x, y, fit(cur, 28, 20, 560), LYR_LIT, 70);
+                }
+                String alb0 = (playLib.album != null) ? playLib.album : playAlbum.title;
+                double e0 = elapsed();
+                text(mmss(e0) + " / " + mmss(t.durationSec) + "   " + t.display(), x, y + 38, 22, new Color(150, 170, 210), 46);
+                bar(x, y + 52, 560, 8, e0 / Math.max(1, t.durationSec));
+                return;
+            }
             text("Playing  " + t.display(), x, y, 28, new Color(120, 230, 140), 36);
             String alb = (playLib.album != null) ? playLib.album : playAlbum.title;
             double el = Math.max(0, position - t.offsetSec);
@@ -2193,10 +2299,13 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             bar(x, y + 52, 560, 8, el / Math.max(1, t.durationSec));
         }
 
-        /** Large cover + track details; drifts a little every minute so nothing burns into the TV. */
         /** Cover + track details as one block that drifts slowly round the screen (2 px/s across,
-         *  1 px/s down, bouncing at the edges), so nothing stays in one place on the TV. */
+         *  1 px/s down, bouncing at the edges), so nothing stays in one place on the TV.
+         *  With lyrics switched on, the lyrics take the place of most of the details. */
         private void paintNowPlaying() {
+            Lyrics.Track ly = showLyrics ? lyricsNow() : null;
+            if (ly != null && ly.timed) { paintTimedLyrics(ly); return; }
+            if (ly != null) { paintPlainLyrics(ly); return; }
             Library.Track t = playLib.tracks[playing];
             Art.Pic cover = art.peek(playingCoverKey(), s(600));
             npCover = cover != null;
@@ -2222,6 +2331,170 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             bar(tx, y, 760, 10, el / Math.max(1, t.durationSec));
             text(mmss(el) + " / " + mmss(t.durationSec) + (paused() ? "   ·   paused" : ""),
                  tx, y + 60, 30, new Color(205, 205, 210), 40);
+        }
+
+        static final int LYRICS_CHARS = 200;           // widths are fitted by size; this only guards text()
+        final Color LYR_LIT = new Color(255, 236, 170), LYR_DIM = new Color(120, 132, 165), LYR_FAR = new Color(70, 78, 105);
+
+        /** Largest size from px down to minPx at which s fits in w (1920-wide units). */
+        private int fit(String s, int px, int minPx, int w) {
+            for (; px > minPx; px -= 2) {
+                g.setFont(font(s(px)));
+                if (g.getFontMetrics().stringWidth(s) <= s(w)) return px;
+            }
+            return minPx;
+        }
+
+        /** A small musical note, drawn (the players' own fonts may not have the character). */
+        private void note(int x, int y, int h, Color c) {
+            g.setColor(c);
+            int r = Math.max(3, h / 4);
+            g.fillOval(s(x), s(y - r * 2), s(r * 2 + 2), s(r * 2));
+            g.fillRect(s(x + r * 2 - 1), s(y - h), Math.max(2, s(3)), s(h - r));
+            g.fillRect(s(x + r * 2 - 1), s(y - h), s(r + 4), Math.max(2, s(4)));
+        }
+
+        /** Timed lyrics: the line being sung, two before and two after, beside the cover. */
+        private void paintTimedLyrics(Lyrics.Track ly) {
+            Library.Track t = playLib.tracks[playing];
+            Art.Pic cover = art.peek(playingCoverKey(), s(520));
+            npCover = cover != null;
+            int[] p = npPos(System.currentTimeMillis(), npCover);
+            int x0 = p[0], y0 = p[1];
+            int tx = x0, w = NP_W_TEXT;
+            if (cover != null) {
+                g.drawImage(cover.img, s(x0) + (s(520) - cover.w) / 2, s(y0 + 40) + (s(520) - cover.h) / 2, cover.w, cover.h, null);
+                tx = x0 + 580;
+                w = NP_W_COVER - 580;
+            }
+            text(t.display(), tx, y0 + 40, fit(t.display(), 40, 30, w), Color.white, 60);
+            String who = (t.artist != null) ? t.artist : (playLib.artist != null ? playLib.artist : playAlbum.artist);
+            text((who != null && who.length() > 0 ? who + "   ·   " : "") + (playing + 1) + " / " + playLib.tracks.length,
+                 tx, y0 + 88, 26, LYR_DIM, 70);
+            double el = elapsed();
+            int li = ly.lineAt(el);
+            int y = y0 + 215;
+            for (int d = -2; d <= 2; d++) {
+                int i = li + d;
+                if (d == 0 && (i < 0 || ly.text[i].length() == 0)) {
+                    note(tx, y - 4, 40, LYR_LIT);                  // before the first line, or a break
+                } else if (i >= 0 && i < ly.text.length) {
+                    String l = ly.text[i];
+                    if (d == 0) text(l, tx, y, fit(l, 46, 28, w), LYR_LIT, 80);
+                    else text(l, tx, y, fit(l, 32, 22, w), Math.abs(d) == 1 ? LYR_DIM : LYR_FAR, 90);
+                }
+                y += 62;
+            }
+            bar(tx, y0 + 545, Math.min(760, w), 8, el / Math.max(1, t.durationSec));
+            text(mmss(el) + " / " + mmss(t.durationSec) + (paused() ? "   ·   paused" : ""),
+                 tx, y0 + 591, 26, new Color(205, 205, 210), 40);
+        }
+
+        private String plainKey;                       // layout of the plain lyrics, worked out once per track
+        private int plainPx, plainCols, plainRows;
+
+        /** Plain lyrics: the whole text in up to three columns beside a smaller cover. */
+        private void paintPlainLyrics(Lyrics.Track ly) {
+            Library.Track t = playLib.tracks[playing];
+            Art.Pic cover = art.peek(playingCoverKey(), s(300));
+            npCover = true;                                // always the wide block
+            int[] p = npPos(System.currentTimeMillis(), true);
+            int x0 = p[0], y0 = p[1];
+            if (cover != null) g.drawImage(cover.img, s(x0) + (s(300) - cover.w) / 2, s(y0) + (s(300) - cover.h) / 2, cover.w, cover.h, null);
+            text(t.display(), x0, y0 + 350, fit(t.display(), 34, 24, 300), Color.white, 40);
+            String who = (t.artist != null) ? t.artist : (playLib.artist != null ? playLib.artist : playAlbum.artist);
+            if (who != null) text(who, x0, y0 + 392, 24, LYR_DIM, 26);
+            double el = elapsed();
+            bar(x0, y0 + 450, 300, 8, el / Math.max(1, t.durationSec));
+            text(mmss(el) + " / " + mmss(t.durationSec) + (paused() ? "  · paused" : ""), x0, y0 + 492, 24, new Color(205, 205, 210), 30);
+            int ax = x0 + 360, aw = NP_W_COVER - 360, ah = NP_H;
+            String key = playAlbum.playlistId() + "/" + playing;
+            if (!key.equals(plainKey)) {
+                plainLayout(ly, aw, ah);
+                plainKey = key;
+            }
+            int lh = plainPx * 3 / 2, colW = aw / plainCols;
+            for (int i = 0; i < plainLines.length; i++) {
+                int c = 0;
+                while (c + 1 < plainCols && i >= plainStart[c + 1]) c++;
+                int r = i - plainStart[c];
+                if (r >= plainRows) continue;
+                String l = plainLines[i];
+                boolean cont = l.startsWith("\t");
+                text(cont ? l.substring(1) : l, ax + c * colW + (cont ? plainPx : 0), y0 + plainPx + r * lh, plainPx,
+                     new Color(215, 218, 228), LYRICS_CHARS);
+            }
+        }
+
+        private String[] plainLines = new String[0];   // rows to draw; "\t" starts a wrapped continuation
+
+        /** Largest size (32 down to 20 px) and fewest columns (1 to 3) at which the whole text fits,
+         *  wrapping long lines inside a column. If even 20 px in 3 columns is too small, the end is cut. */
+        private void plainLayout(Lyrics.Track ly, int aw, int ah) {
+            for (int px = 32; px >= 20; px -= 2) {
+                for (int cols = 1; cols <= 3; cols++) {
+                    int cap = ah * 2 / (px * 3);
+                    Vector rows = wrapAll(ly.text, px, aw / cols - 30, cols * cap + 1);
+                    if (rows.size() > cols * cap) continue;
+                    String[] r = new String[rows.size()];
+                    rows.copyInto(r);
+                    int[] st = Lyrics.columnStarts(r, cols, cap);
+                    if (st != null) {
+                        setPlain(r, px, cols, cap, st);
+                        return;
+                    }
+                }
+            }
+            int cap = ah * 2 / (20 * 3);                   // too long even at 20 px in 3 columns: cut the end
+            Vector rows = wrapAll(ly.text, 20, aw / 3 - 30, 3 * cap);
+            if (rows.size() >= 3 * cap) {
+                rows.setSize(3 * cap);
+                rows.setElementAt("...", 3 * cap - 1);
+            }
+            String[] r = new String[rows.size()];
+            rows.copyInto(r);
+            int[] st = new int[] { 0, cap, 2 * cap };
+            setPlain(r, 20, 3, cap, st);
+        }
+
+        private int[] plainStart = new int[] { 0 };
+
+        private void setPlain(String[] rows, int px, int cols, int cap, int[] starts) {
+            plainLines = rows;
+            plainPx = px;
+            plainCols = cols;
+            plainRows = Math.max(1, cap);
+            plainStart = starts;
+        }
+
+        private int ah() { return NP_H; }
+
+        /** The lines wrapped at word boundaries to width w at size px (continuations start with a tab). */
+        private Vector wrapAll(String[] lines, int px, int w, int max) {
+            g.setFont(font(s(px)));
+            java.awt.FontMetrics fm = g.getFontMetrics();
+            int sw = s(w), indent = s(px);
+            Vector out = new Vector();
+            for (int i = 0; i < lines.length && out.size() <= max; i++) {
+                String rest = lines[i];
+                boolean first = true;
+                do {
+                    int avail = first ? sw : sw - indent;
+                    String part = rest;
+                    if (fm.stringWidth(part) > avail) {
+                        int cut = rest.length();
+                        while (cut > 1 && fm.stringWidth(rest.substring(0, cut)) > avail) {
+                            int sp = rest.lastIndexOf(' ', cut - 1);
+                            cut = sp > 0 ? sp : cut - 1;
+                        }
+                        part = rest.substring(0, cut);
+                    }
+                    out.addElement(first ? part : "\t" + part);
+                    rest = rest.substring(part.length()).trim();
+                    first = false;
+                } while (rest.length() > 0 && out.size() <= max);
+            }
+            return out;
         }
 
         /** Screensaver: black, with a small dim label drifting round the screen. */

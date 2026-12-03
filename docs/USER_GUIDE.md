@@ -140,6 +140,7 @@ The menu at the bottom of the album list has:
 * **Remove library from this player:** deletes this disc's decoded music from the
   player's storage.
 * **Show / Hide diagnostic messages:** see *If something goes wrong* below.
+* **Hide / Show lyrics:** only on discs that have lyrics; see *Lyrics* below.
 
 When storage fills up, the player releases the decoded copy of the album played
 longest ago; it's decoded again next time you play it. If a single album is bigger
@@ -157,6 +158,40 @@ are not changed. If the tool can't read a picture (rare, e.g. a CMYK JPEG), it s
 so; re-save that picture from any image editor.
 
 Track names come from the Title tag, else from the file name.
+
+## Lyrics
+
+Put the lyrics next to a track, with the same name, before running the library tool:
+
+    music\Alpha Band\First Light\01 Dawn.wv
+    music\Alpha Band\First Light\01 Dawn.lrc        timed lyrics
+    music\Alpha Band\First Light\02 Noon.wv
+    music\Alpha Band\First Light\02 Noon.txt        plain text
+
+* **`.lrc` (timed):** the standard format, one `[mm:ss.xx]` time per line. A line
+  sung more than once can carry several times (`[01:05.80][02:55.80]...`).
+  `[offset:+ms]` (positive shows the lyrics earlier) is honoured, and word timings
+  from "enhanced" LRC files are ignored.
+* **`.txt` (plain):** the words as written; blank lines separate verses, and
+  `[Chorus]`-style markers are left out.
+* If there is no file, a `Lyrics` tag in the track is used (timed if it is in LRC form).
+* UTF-8 is best; other Windows text files work too.
+
+On the player:
+
+* **Timed lyrics** come up by themselves about five seconds after the last key
+  press: the line being sung, with the lines around it, beside the cover. The track
+  list also shows the current line and the next one under the cover.
+* **Plain lyrics** appear in the "now playing" view after the usual minute: the
+  whole text beside the cover, in up to three columns.
+* Like the "now playing" view, the lyrics drift slowly around the screen, and the
+  first key press brings the list back.
+* **Hide lyrics** in the album list menu switches all this off (the player then
+  behaves as without lyrics) and is remembered. With lyrics hidden, a small note
+  sign in the track list marks the tracks that have them.
+
+To make timed lyrics from plain text, a speech-recognition tool such as
+lyric-align can find the times for you; check the result by ear.
 
 ## Audio details
 

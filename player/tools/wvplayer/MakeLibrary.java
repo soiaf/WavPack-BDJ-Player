@@ -21,6 +21,8 @@ import bdclip.ClipWriter;
  *   lib/aNNNNN.lay       layout of album (playlist) NNNNN
  *   lib/cNNNNN.bin       its clip info files + playlist, packed (copied to local storage on the player)
  *   bumf.xml, bumf.sf    the signed VFS manifest (clip info + playlists, chunk streams as progressive assets)
+ *   covers/              cover pictures, ready for the player
+ *   lyrics/NNNNN.txt     lyrics of album NNNNN (from .lrc/.txt files next to the tracks, or lyrics tags)
  * No audio is decoded here; the player decodes the WavPack files itself.
  */
 public class MakeLibrary {
@@ -71,6 +73,16 @@ public class MakeLibrary {
         StringBuilder coverIndex = new StringBuilder();
         int[] coverStats = new int[2];
 
+        File lyricsDir = new File(vfs, "lyrics");
+        if (lyricsDir.isDirectory()) {
+            for (File f : lyricsDir.listFiles()) f.delete();
+        }
+        lyricsDir.mkdirs();
+        StringBuilder lyricsIndex = new StringBuilder();
+        int[] lyricsStats = new int[2];                 // tracks with timed / plain lyrics
+        StringBuilder lyricsReport = new StringBuilder();
+        Tags.lyricsLimit = 256 * 1024;
+
         long t0 = System.currentTimeMillis();
         int nextClip = 1;
         CRC32 crc = new CRC32();
@@ -104,6 +116,7 @@ public class MakeLibrary {
             crc.update(layBytes);
             crc.update(blob.toByteArray());
             prepareCovers(al, L, lay.playlistName(), covers, coverIndex, coverStats);
+            prepareLyrics(al, L, lay.playlistName(), lyricsDir, lyricsIndex, lyricsStats, lyricsReport);
             index.add(lay.playlistId + "\t" + lay.firstClipOf() + "\t" + clips + "\t" + firstPlayable(lay) + "\t" + lay.rel);
             layouts.add(lay);
             nextClip += clips;
@@ -120,6 +133,13 @@ public class MakeLibrary {
         Files.write(new File(covers, "index.txt").toPath(), coverIndex.toString().getBytes(StandardCharsets.UTF_8));
         System.out.println(coverStats[0] + " cover pictures prepared (baseline JPEG, max " + COVER_SIDE + " px)"
                 + (coverStats[1] > 0 ? ", " + coverStats[1] + " could not be read (see above)" : ""));
+
+        Files.write(new File(lyricsDir, "index.txt").toPath(), lyricsIndex.toString().getBytes(StandardCharsets.UTF_8));
+        if (lyricsStats[0] + lyricsStats[1] > 0) {
+            System.out.println("lyrics for " + (lyricsStats[0] + lyricsStats[1]) + " tracks (" + lyricsStats[0] + " timed, "
+                    + lyricsStats[1] + " plain text):");
+            System.out.print(lyricsReport);
+        }
 
         byte[] manifest = manifest(org, id, buda, layouts);
         Files.write(new File(vfs, "bumf.xml").toPath(), manifest);
@@ -139,6 +159,181 @@ public class MakeLibrary {
     }
 
     static String trim(String s, int n) { return s.length() <= n ? s : s.substring(0, n - 2) + ".."; }
+
+    /* ---------------------------------------------------------------- lyrics */
+
+    static final int LYRICS_MAX_LINES = 400, LYRICS_MAX_CHARS = 160;
+
+    /**
+     * Lyrics for each track: "<track>.lrc" next to it (timed), else "<track>.txt" (plain),
+     * else a lyrics tag (timed if it is in LRC form). Written for the player as lyrics/NNNNN.txt:
+     *
+     *   wvlyrics 1
+     *   #<file name> TAB t|p TAB <lines>      then that many lines:
+     *   <ms> TAB <text>                       timed: in time order, a line sung twice appears twice
+     *   <text>                                plain: as written, "" for a verse break
+     *
+     * Later versions may add fields after the text (word timings); readers ignore them.
+     */
+    static void prepareLyrics(Catalog.Album al, Library L, String pl, File dir, StringBuilder index, int[] stats,
+                              StringBuilder report) {
+        StringBuilder out = new StringBuilder("wvlyrics 1\n");
+        int found = 0;
+        int[] from = new int[4];                        // .lrc file, .txt file, tag (timed), tag (plain)
+        for (Library.Track t : L.tracks) {
+            if (t.error != null) continue;
+            String src = null, what = null;
+            int kind = 0;
+            File wv = new File(t.path);
+            String base = wv.getName().substring(0, wv.getName().length() - 3);
+            for (String ext : new String[] { ".lrc", ".txt" }) {
+                File f = sibling(wv.getParentFile(), base + ext);
+                if (f != null) {
+                    try {
+                        src = decodeText(Files.readAllBytes(f.toPath()));
+                        what = f.getName();
+                        kind = ext.equals(".lrc") ? 0 : 1;
+                        break;
+                    } catch (IOException e) {
+                        System.out.println("  " + al.rel + "/" + f.getName() + ": " + e.getMessage());
+                    }
+                }
+            }
+            if (src == null) {
+                try {
+                    Tags tg = Tags.read(t.path, false);
+                    if (tg != null && tg.get("lyrics") != null && tg.get("lyrics").trim().length() > 0) {
+                        src = tg.get("lyrics");
+                        what = t.name + " (lyrics tag)";
+                        kind = 2;
+                    }
+                } catch (Throwable e) { }
+            }
+            if (src == null) continue;
+            List<long[]> times = new ArrayList<>();
+            List<String> lines = new ArrayList<>();
+            boolean timed = parseLrc(src, times, lines);
+            if (!timed) {
+                lines.clear();
+                parsePlain(src, lines);
+            }
+            if (lines.isEmpty()) {
+                System.out.println("  " + al.rel + "/" + what + ": no lyrics lines found, skipped");
+                continue;
+            }
+            out.append('#').append(clean(t.name)).append('\t').append(timed ? 't' : 'p').append('\t').append(lines.size()).append('\n');
+            for (int i = 0; i < lines.size(); i++) {
+                if (timed) out.append(times.get(i)[0]).append('\t');
+                out.append(lines.get(i)).append('\n');
+            }
+            stats[timed ? 0 : 1]++;
+            from[kind == 2 ? (timed ? 2 : 3) : kind]++;
+            found++;
+        }
+        if (found == 0) return;
+        StringBuilder r = new StringBuilder();
+        String[] one = { ".lrc file", ".txt file", "lyrics tag (timed)", "lyrics tag (plain text)" };
+        String[] many = { ".lrc files", ".txt files", "lyrics tags (timed)", "lyrics tags (plain text)" };
+        for (int i = 0; i < 4; i++) {
+            if (from[i] == 0) continue;
+            if (r.length() > 0) r.append(", ");
+            r.append(from[i]).append(" from ").append(from[i] == 1 ? one[i] : many[i]);
+        }
+        report.append("  ").append(al.artist.length() > 0 ? al.artist + " - " + al.title : al.title).append(": ").append(r).append('\n');
+        try {
+            Files.write(new File(dir, pl + ".txt").toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+            index.append(pl).append('\n');
+        } catch (IOException e) {
+            System.out.println("  " + al.rel + ": could not write lyrics: " + e.getMessage());
+        }
+    }
+
+    /** A file in dir whose name matches ignoring case, or null. */
+    static File sibling(File dir, String name) {
+        File f = new File(dir, name);
+        if (f.isFile()) return f;
+        File[] all = dir.listFiles();
+        if (all != null) for (File g : all) if (g.isFile() && g.getName().equalsIgnoreCase(name)) return g;
+        return null;
+    }
+
+    /** UTF-8 (with or without BOM, or UTF-16 with BOM), else Windows-1252. */
+    static String decodeText(byte[] b) {
+        if (b.length >= 2 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xFE) return new String(b, 2, b.length - 2, StandardCharsets.UTF_16LE);
+        if (b.length >= 2 && (b[0] & 0xFF) == 0xFE && (b[1] & 0xFF) == 0xFF) return new String(b, 2, b.length - 2, StandardCharsets.UTF_16BE);
+        int off = (b.length >= 3 && (b[0] & 0xFF) == 0xEF && (b[1] & 0xFF) == 0xBB && (b[2] & 0xFF) == 0xBF) ? 3 : 0;
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b, off, b.length - off)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return new String(b, java.nio.charset.Charset.forName("windows-1252"));
+        }
+    }
+
+    static final java.util.regex.Pattern LRC_TIME = java.util.regex.Pattern.compile("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]");
+    static final java.util.regex.Pattern LRC_TAG = java.util.regex.Pattern.compile("^\\[([a-zA-Z#]+):(.*)\\]$");
+    static final java.util.regex.Pattern LRC_WORD = java.util.regex.Pattern.compile("<\\d{1,3}:\\d{1,2}(?:[.:]\\d{1,3})?>");
+
+    /**
+     * LRC: "[mm:ss.xx]text", several times on one line for a line sung more than once,
+     * "[offset:+/-ms]" (positive shows the lyrics earlier), "[ar:...]"-style tags ignored,
+     * enhanced-LRC word times "<mm:ss.xx>" removed. Returns false if there are no time stamps.
+     */
+    static boolean parseLrc(String src, List<long[]> times, List<String> lines) {
+        long offset = 0;
+        List<Object[]> e = new ArrayList<>();
+        int seq = 0;
+        for (String raw : src.split("\\r?\\n|\\r")) {
+            String l = raw.trim();
+            java.util.regex.Matcher tag = LRC_TAG.matcher(l);
+            if (tag.matches() && !LRC_TIME.matcher(l).lookingAt()) {
+                if (tag.group(1).equalsIgnoreCase("offset")) {
+                    try { offset = Long.parseLong(tag.group(2).trim().replace("+", "")); } catch (NumberFormatException x) { }
+                }
+                continue;
+            }
+            List<Long> ts = new ArrayList<>();
+            java.util.regex.Matcher m = LRC_TIME.matcher(l);
+            int end = 0;
+            while (m.find() && m.start() == end) {
+                long ms = Long.parseLong(m.group(1)) * 60000 + Long.parseLong(m.group(2)) * 1000;
+                String fr = m.group(3);
+                if (fr != null) ms += fr.length() == 1 ? Long.parseLong(fr) * 100 : fr.length() == 2 ? Long.parseLong(fr) * 10 : Long.parseLong(fr);
+                ts.add(ms);
+                end = m.end();
+            }
+            if (ts.isEmpty()) continue;
+            String text = clean(LRC_WORD.matcher(l.substring(end)).replaceAll("").replaceAll("\\s+", " ").trim());
+            for (long t : ts) e.add(new Object[] { Math.max(0, t - offset), seq++, text });
+        }
+        if (e.isEmpty()) return false;
+        e.sort((x, y) -> {
+            int c = Long.compare((Long) x[0], (Long) y[0]);
+            return c != 0 ? c : Integer.compare((Integer) x[1], (Integer) y[1]);
+        });
+        for (Object[] x : e) {
+            if (lines.size() >= LYRICS_MAX_LINES) break;
+            times.add(new long[] { (Long) x[0] });
+            lines.add((String) x[2]);
+        }
+        return true;
+    }
+
+    /** Plain text: lines as written, one blank line between verses, [Chorus]-style markers dropped. */
+    static void parsePlain(String src, List<String> lines) {
+        for (String raw : src.split("\\r?\\n|\\r")) {
+            String l = clean(raw.trim());
+            if (l.matches("\\[[^\\]]*\\]") || l.startsWith("#")) continue;
+            if (l.isEmpty() && (lines.isEmpty() || lines.get(lines.size() - 1).isEmpty())) continue;
+            if (lines.size() >= LYRICS_MAX_LINES) break;
+            lines.add(l);
+        }
+        while (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) lines.remove(lines.size() - 1);
+    }
+
+    static String clean(String s) {
+        s = s.replace('\t', ' ').replace('\u2028', ' ');
+        return s.length() > LYRICS_MAX_CHARS ? s.substring(0, LYRICS_MAX_CHARS) : s;
+    }
 
     /* ---------------------------------------------------------------- covers */
 
