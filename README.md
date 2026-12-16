@@ -37,11 +37,19 @@ the album is decoded in the background while you listen.
 |---|---|
 | Sony PlayStation 3 | **Works** |
 | Oppo UDP-203 | **Works**. Select a USB stick as its storage (see the user guide). It decodes 32-bit 44.1 kHz files at about 4.7x real time. |
-| Panasonic DMP-UB900 | **Does not work.** It runs the program but doesn't let a home-made disc use its storage; it seems to allow that only for commercial copy-protected discs. The disc says so on screen. |
+| Panasonic DMP-UB900 | **Works** (from v1.4). Insert an SD card as its BD-Live storage (see the user guide). It decodes 16-bit 44.1 kHz files at about 23x real time; writing to the SD card is slower than on the other players, but the whole pipeline still runs at about 2.8x real time. |
 
-Other players are untested. The disc needs a player with **BD-Live (BD-J Profile 2)
-local storage** that lets a self-signed disc use it, and about 1 GB of storage per
-hour of music. Reports from other players are welcome, as issues.
+Other players are untested. The disc needs a player whose BD-J supports **local
+storage with the virtual file system** (Blu-ray Profile 1.1 "Bonus View" or Profile 2
+"BD-Live"; the disc doesn't use the network), lets a self-signed disc use that
+storage, and has about 1 GB of storage per hour of music (Profile 1.1 only
+guarantees 256 MB, so a USB stick or SD card helps). All players tested so far are
+Profile 2. Reports from other players are welcome, as issues.
+
+Versions up to v1.3 didn't work on the Panasonic: it rejected the disc's permission
+file, and so refused the disc its storage. Two entries were in the opposite order
+to commercial discs, and one used the short `<tag ... />` form. Players differ in
+how strictly they read these files; v1.4 writes it the way commercial discs do.
 
 This project doesn't use, bypass or interfere with any copy protection. The discs
 are ordinary unprotected BD-ROM (BDMV) discs.

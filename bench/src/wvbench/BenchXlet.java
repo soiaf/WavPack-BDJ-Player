@@ -415,8 +415,25 @@ public class BenchXlet implements Xlet {
         try {
             String bu = System.getProperty("bluray.bindingunit.root");
             if (bu == null) { add("no local storage on this player"); return null; }
-            File d = new File(bu + "/" + orgHex() + "/" + discHex());
-            d.mkdirs();
+            // PS3/Oppo: <org>/<disc id>; Panasonic: <org>/ then the disc id as four 8-digit folders
+            String dh = discHex();
+            String[] cand = { orgHex() + "/" + dh,
+                              orgHex() + "/" + dh.substring(0, 8) + "/" + dh.substring(8, 16) + "/"
+                              + dh.substring(16, 24) + "/" + dh.substring(24, 32) };
+            File d = null;
+            for (int i = 0; i < cand.length && d == null; i++) {
+                try {
+                    File dir = new File(bu + "/" + cand[i]);
+                    dir.mkdirs();
+                    File probe = new File(dir, "probe.tmp");
+                    new FileOutputStream(probe).close();
+                    probe.delete();
+                    d = dir;
+                    add("storage folder: " + cand[i]);
+                } catch (Throwable e) {
+                    if (i == cand.length - 1) throw e;
+                }
+            }
             storageDir = d;
         } catch (Throwable t) {
             add("storage: " + t);

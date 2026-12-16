@@ -57,8 +57,9 @@ def index_bdmv():
 
 def id_bdmv():
     """CERTIFICATE/id.bdmv: organisation ID (must match the BDJO) + 16-byte disc ID."""
-    hdr = b"BDID0200" + struct.pack(">II", 40, 0) + bytes(24)
-    return hdr + struct.pack(">I", ORG_ID) + bytes.fromhex(DISC_ID)
+    # layout as HD Cookbook IdWriter and commercial discs: 32 reserved zero bytes,
+    # org ID and disc ID at byte 40, then 44 reserved zero bytes (104 bytes in all)
+    return b"BDID0200" + bytes(32) + struct.pack(">I", ORG_ID) + bytes.fromhex(DISC_ID) + bytes(44)
 
 
 def movieobject_bdmv():
@@ -91,8 +92,10 @@ def bdjo():
     names = struct.pack(">H", 0)                      # no application names
 
     app_desc = (
-        struct.pack(">H", 1 << 12)                    # 1 profile
-        + struct.pack(">HBBBB", 1, 1, 0, 0, 0)        # profile 1, version 1.0.0
+        struct.pack(">H", 3 << 12)                    # 3 profiles, as commercial BD-Live discs declare:
+        + struct.pack(">HBBBB", 1, 1, 0, 0, 0)        #   profile 1, version 1.0.0
+        + struct.pack(">HBBBB", 1, 1, 1, 0, 0)        #   profile 1, version 1.1.0 (Bonus View: local storage)
+        + struct.pack(">HBBBB", 2, 1, 0, 0, 0)        #   profile 2, version 1.0.0 (BD-Live)
         + bytes([3])                                  # priority
         + bytes([(3 << 6) | (1 << 4)])                # binding: title+disc bound; visibility 1
         + names

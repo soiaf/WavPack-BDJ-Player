@@ -350,8 +350,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         diagnoseStorage(sm);
         log("permission denied for " + tried);
         fail("This player doesn't let this disc use its local storage (BD-Live storage), which the "
-             + "player needs to play WavPack music. Some players, such as Panasonic ones, only allow "
-             + "that for commercial copy-protected discs, so this disc can't work on this player.");
+             + "player needs to play WavPack music. Check that BD-Live storage is set up in the player's "
+             + "menu (some need a USB drive or SD card). If it still fails, please report it at "
+             + "github.com/soiaf/WavPack-BDJ-Player with a photo of this screen.");
         return null;
     }
 
@@ -1073,6 +1074,60 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private volatile int resumeTrack = -1;
     private volatile double resumePos;
 
+    private double backRaw = -1;                    // a reading behind the last position, not yet trusted
+    private long backMs = 0;
+    private volatile long readySince = 0;            // starved although the data at the position is ready
+    private volatile int kicks = 0;
+
+    /**
+     * A player that said DataStarved should carry on once the data is there. If it is
+     * still stuck 5 s after the chunks at its position are ready, start it again at that
+     * position (at most 3 times until playback moves again).
+     */
+    private void kickIfStalled(long now) {
+        if (!starved || waitingFor >= 0 || now - userJumpAt < 5000) {
+            readySince = 0;
+            if (!starved) kicks = 0;
+            return;
+        }
+        if (!dataReadyAt(position)) {
+            readySince = 0;
+            return;
+        }
+        if (readySince == 0) readySince = now;
+        if (now - readySince < 5000 || kicks >= 3) return;
+        kicks++;
+        readySince = 0;
+        Library lib = playLib;
+        Catalog.Album al = playAlbum;
+        if (lib == null || al == null || playing < 0) return;
+        log("still starved with the data ready - starting again at " + secs(position) + " s");
+        resumeLib = lib;
+        resumeAlbum = al;
+        resumeTrack = playing;
+        resumePos = position;
+        resumeAfterRestart();
+    }
+
+    /** Whether the chunk at this album position, and the next one, are enabled. */
+    private boolean dataReadyAt(double pos) {
+        Catalog.Album al = playAlbum;
+        if (al == null) return false;
+        Layout L = (Layout) layouts.get(al);
+        if (L == null || L.groups.length == 0) return false;
+        double base = 0;
+        for (int g = 0; g < L.groups.length; g++) {
+            Layout.Group G = L.groups[g];
+            double dur = (G.out45[G.chunks() - 1] - G.in45[0]) / 45000.0;
+            if (pos < base + dur || g == L.groups.length - 1) {
+                int c = G.chunkAt(G.in45[0] + (long) (Math.max(0, pos - base) * 45000));
+                return isEnabled(G.clip(c)) && (c + 1 >= G.chunks() || isEnabled(G.clip(c + 1)));
+            }
+            base += dur;
+        }
+        return false;
+    }
+
     /** Stops playback of this album (to be resumed once the chunk is enabled). */
     private boolean restartAround(Catalog.Album al) {
         if (player == null || playAlbum != al || playing < 0) return false;
@@ -1113,6 +1168,11 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private void followPosition(double pos) {
         Catalog.Album al = playAlbum;
         if (al == null || failedAlbum == al) return;
+        // a track change (NEXT/PREV or a chosen track) is waiting for its chunk: the old
+        // track is still sounding, and following it would pull the decoder back there.
+        // The two then took turns, each restart throwing the other's half-made chunk away,
+        // and neither chunk was ever finished (the "freeze after NEXT" on a first play)
+        if (waitingFor >= 0) return;
         Layout L = (Layout) layouts.get(al);
         if (L == null || L.groups.length == 0) return;
         double base = 0;
@@ -1219,7 +1279,11 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             if (sp != null && !noIdle && !noSwitch) background(new Runnable() { public void run() { goIdle(sp); } });
             else stopPlayer();
         } else if ((k == KeyEvent.VK_LEFT || k == KeyEvent.VK_RIGHT) && playing >= 0 && playLib != null) {
-            final int target = (k == KeyEvent.VK_RIGHT) ? nextPlayable(playing + 1)
+            // pressed again while the last choice is still being decoded: count from that
+            // track, so NEXT twice goes two tracks on
+            final int from = waitingFor >= 0 && waitLib == playLib ? waitingFor : -1;
+            final int target = (k == KeyEvent.VK_RIGHT) ? nextPlayable((from >= 0 ? from : playing) + 1)
+                    : from >= 0 ? prevPlayable(from - 1)
                     : prevPlayable(playing - (position - playLib.tracks[playing].offsetSec > 3 ? 0 : 1));
             if (target >= 0) {
                 if (state == S_TRACKS && viewLib == playLib) trackSel = rowOfTrack(target);
@@ -1332,7 +1396,21 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         int c = G.chunkAt(T.mark45);
         touchRecent(al);
         boolean ready = isEnabled(G.clip(c)) && (c + 1 >= G.chunks() || isEnabled(G.clip(c + 1)));
-        if (!ready || writingAlbum != al) {
+        // mark the wait before asking the decoder, so the clock can't pull it back meanwhile;
+        // a newer request clears an older one's mark
+        if (seq == playSeq) {
+            if (!isEnabled(G.clip(c))) {
+                waitLib = lib;
+                waitingFor = track;
+            } else {
+                waitingFor = -1;
+            }
+        }
+        int need = !isEnabled(G.clip(c)) ? c : c + 1;          // first chunk still to decode
+        boolean onIt = writingAlbum == al && need < G.chunks() && writerNextClip == G.clip(need);
+        if ((!ready || writingAlbum != al) && !onIt) {
+            // (asking again for the chunk the writer is already producing would throw its
+            //  half-finished work away - pressing NEXT twice could then stall decoding)
             if (failedAlbum == al) failedAlbum = null;
             want(new Job(al, T.group, c));
         }
@@ -1340,7 +1418,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         if (!isEnabled(G.clip(c))) {
             waited = true;
             waitLib = lib;
-            waitingFor = track;
+            if (seq == playSeq) waitingFor = track;
             repaint();
             long end = System.currentTimeMillis() + 120000;
             while (!isEnabled(G.clip(c)) && seq == playSeq && !cancel && failedAlbum != al
@@ -1358,7 +1436,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         if (decodeSpeed > 0 && decodeSpeed < 2.5 && c + 1 < G.chunks() && !isEnabled(G.clip(c + 1))) {
             waited = true;
             waitLib = lib;
-            waitingFor = track;
+            if (seq == playSeq) waitingFor = track;
             repaint();
             long end2 = System.currentTimeMillis() + 120000;
             while (!isEnabled(G.clip(c + 1)) && seq == playSeq && !cancel && failedAlbum != al
@@ -1722,11 +1800,23 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                         double raw = p.getMediaTime().getSeconds() - mediaBase;
                         long nowMs = System.currentTimeMillis();
                         boolean ours = nowMs - userJumpAt < 3000;
-                        // some players report 0 (or jump back) while starved of data: ignore that
+                        // some players report 0 (or jump back) while starved of data: ignore that,
+                        // unless the time then moves on from there - a real jump back, such as the
+                        // player's own PREV key restarting the song (the clock used to stay at the
+                        // old time until the song caught up with it)
                         if (!ours && lastPos > 5 && raw < lastPos - 5) {
-                            Thread.sleep(500);
-                            continue;
+                            boolean confirmed = backRaw >= 0 && raw > backRaw + 0.2
+                                    && raw < backRaw + (nowMs - backMs) / 1000.0 + 1;
+                            if (!confirmed) {
+                                if (backRaw < 0 || raw < backRaw - 1 || raw > backRaw + 0.2) {
+                                    backRaw = raw;
+                                    backMs = nowMs;
+                                }
+                                Thread.sleep(250);
+                                continue;
+                            }
                         }
+                        backRaw = -1;
                         if (raw > lastPos + 0.05 && raw < lastPos + 3) starved = false;
                         position = raw;
                         if (Math.abs(position - lastPos) > 0.05) {
@@ -1738,7 +1828,11 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                             if (playLib.tracks[i].group >= 0 && playLib.tracks[i].offsetSec <= position + 0.05) cur = i;
                         }
                         if (cur >= 0 && playing >= 0) playing = cur;
-                        if (!starved) followPosition(position);
+                        // also while starved: the player's own chapter-skip key can land in a part
+                        // not decoded yet, and then only following it gets the data there (the
+                        // UB900 stuck at 0:00). Readings of 0 while starved were skipped above.
+                        followPosition(position);
+                        kickIfStalled(nowMs);
                         clockRepaint(nowMs);
                         long nap = 500;
                         Lyrics.Track ly = timedLyricsShown();

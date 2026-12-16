@@ -90,8 +90,10 @@ That needs about 1 GB per hour of 44.1/48 kHz music, more for hi-res.
   Plug in a USB stick (16 GB or more is plenty). In the player's Setup menu, find
   *Persistent Storage* / *Storage Device*, choose the **USB drive**, and restart the
   player. Plugging the stick in isn't enough; it has to be selected there.
-* **Panasonic (e.g. DMP-UB900):** these don't let a home-made disc use their
-  storage, so the disc can't work on them. It shows a message saying so.
+* **Panasonic (e.g. DMP-UB900):** insert an SD card; the player uses it as its
+  BD-Live storage. Formatting the card in the player's setup menu is the safest
+  start, and BD-Live (disc) access must not be set to Prohibit. Needs v1.4 or later
+  of the disc.
 
 If the player shows nothing at all on an older TV or monitor, set the player's
 24 Hz output option to Off. The disc asks for 1080i output.
@@ -221,8 +223,10 @@ screen shows what happened. Messages that matter while listening (storage full,
 decoding stopped, and so on) are shown for a few seconds either way.
 
 * *"This disc has no music library yet"*: the library tool wasn't run (step 3).
-* *"This player doesn't let this disc use its local storage"*: the player refuses
-  BD-Live storage to home-made discs (e.g. Panasonic). It can't work on that player.
+* *"This player doesn't let this disc use its local storage"*: check the player's
+  BD-Live storage settings (above). If they look right, the player may refuse its
+  storage to home-made discs: please open an issue with a photo of that screen,
+  which lists what the player allowed.
 * An unreadable `.wv` file is listed greyed out and skipped. The library tool also
   lists it.
 * After a power cut during decoding, the player finds any incomplete part of the
