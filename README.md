@@ -38,13 +38,15 @@ the album is decoded in the background while you listen.
 | Sony PlayStation 3 | **Works** |
 | Oppo UDP-203 | **Works**. Select a USB stick as its storage (see the user guide). It decodes 32-bit 44.1 kHz files at about 4.7x real time. |
 | Panasonic DMP-UB900 | **Works** (from v1.4). Insert an SD card as its BD-Live storage (see the user guide). It decodes 16-bit 44.1 kHz files at about 23x real time; writing to the SD card is slower than on the other players, but the whole pipeline still runs at about 2.8x real time. |
+| Sony PlayStation 5 | **Works**. Allow BD-Live when it asks. Its Java is slower than the other players' (16-bit 44.1 kHz decodes at about 10x real time, the whole pipeline about 3x). A 96 kHz / 24-bit file played fine in testing. |
+| Microsoft Xbox Series X | **Works**, with Microsoft's free *Blu-ray Player* app. Speed is close to the PS5's (whole pipeline about 2.6x real time). A 96 kHz / 24-bit file played fine in testing. |
 
 Other players are untested. The disc needs a player whose BD-J supports **local
 storage with the virtual file system** (Blu-ray Profile 1.1 "Bonus View" or Profile 2
 "BD-Live"; the disc doesn't use the network), lets a self-signed disc use that
 storage, and has about 1 GB of storage per hour of music (Profile 1.1 only
-guarantees 256 MB, so a USB stick or SD card helps). All players tested so far are
-Profile 2. Reports from other players are welcome, as issues.
+guarantees 256 MB, so a USB stick or SD card helps). All players tested so far
+support BD-Live. Reports from other players are welcome, as issues.
 
 Versions up to v1.3 didn't work on the Panasonic: it rejected the disc's permission
 file, and so refused the disc its storage. Two entries were in the opposite order
@@ -62,7 +64,8 @@ folders, the PC library tool, and helper scripts for Windows and Linux. Then fol
 
 1. Copy your music (in `Artist\Album\` folders) into a disc folder.
 2. Run the library tool on it. It needs Java 11 or later on the PC.
-3. Make an ISO (UDF 2.50) and burn it, e.g. with ImgBurn.
+3. Make an ISO (UDF 2.50) and burn it: with ImgBurn on Windows, or with the
+   included `make-iso.sh` on Linux.
 
 ## How it works
 
@@ -137,7 +140,7 @@ plays. That makes it useful for checking a new player.
 | `player/src` | the disc program: user interface, playback, background chunk writer, storage management |
 | `player/tools` | the PC library tool (`MakeLibrary`), and the build-time tool for the silent clip |
 | `player/windows` | `make-library.bat` (drag a disc folder onto it) |
-| `player/linux` | `make-library.sh` (the same, for Linux and macOS) |
+| `player/linux` | `make-library.sh` (the same, for Linux and macOS), and `make-iso.sh` (makes the UDF 2.50 ISO on Linux) |
 | `bdclip/src` | MPEG-2 transport stream writer (LPCM + video, Blu-ray clip info and playlists, resumable chunks) and the resampler |
 | `bench` | the benchmark disc |
 | `tools` | Python build tools: disc folder writer, BD-J signer, Java 1.3 class converter, BD-J API checker |

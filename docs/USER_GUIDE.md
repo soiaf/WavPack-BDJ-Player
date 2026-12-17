@@ -13,6 +13,7 @@ storage, so an album you've played once starts instantly next time.
     wvlibrary.jar                 the library tool: run it after adding music (needs Java 11 or later)
     make-library.bat              Windows: drag a disc folder onto this to run the tool
     make-library.sh               Linux and macOS: the same, from a terminal
+    make-iso.sh                   Linux: makes the ISO (see "Making a disc (Linux)")
     README.md                     this guide
 
 Each slot has its own disc ID, so a player keeps a separate library for each.
@@ -73,12 +74,32 @@ Then, in the folder you unzipped the release into:
 (or `java -jar wvlibrary.jar WVPLAYER-01`, which does the same).
 
 **Making the ISO.** Blu-ray players need the ISO's file system to be UDF 2.50,
-and the usual Linux tools (`genisoimage`, `mkisofs`, `xorriso`, K3b) can't make
-that. The simplest way is to run ImgBurn under [Wine](https://www.winehq.org)
-(for example `sudo apt install wine`, then run the installer you downloaded
-from ImgBurn's site with `wine`) and follow
-step 4 above with the same settings. In ImgBurn your Linux folders are under
-drive `Z:`.
+which the usual Linux tools (`genisoimage`, `mkisofs`, `xorriso`, K3b) can't make.
+`make-iso.sh` uses `makefs` from NetBSD, in its Linux port, which can. Build it
+once (Debian, Ubuntu and Mint shown):
+
+    sudo apt install build-essential libbsd-dev pkg-config git python3
+    git clone https://github.com/Randrianasulu/makefs_termux
+    cd makefs_termux
+    printf '#include <time.h>\n#include <sys/time.h>\n#include <errno.h>\nlong long strsuftoll(const char *, const char *, long long, long long);\n#define setprogname(x) ((void)0)\n#define getprogname() ((const char *)program_invocation_short_name)\n' > linuxfix.h
+    cc -o makefs udf.c strstuff.c makefs.c walk.c udf_core.c udf_osta.c -include linuxfix.h -D_GNU_SOURCE -std=c11 -I./udf -lm
+    cp makefs ..
+    cd ..
+
+(The `linuxfix.h` line adds declarations the code leaves out, which newer
+compilers such as GCC 14 refuse to build without. Ignore the warnings.)
+
+Put `makefs` next to `make-iso.sh` (or anywhere on your PATH), then:
+
+    sh make-iso.sh WVPLAYER-01
+
+It writes `WVPLAYER-01.iso`. Burn it with `growisofs -Z /dev/sr0=WVPLAYER-01.iso`
+(package `growisofs`), or copy it to a Windows PC and use ImgBurn's *Write image
+file to disc*. Discs with more than about 23 GB of music need a BD-50 disc; the
+script warns you.
+
+ImgBurn under [Wine](https://www.winehq.org) also works, following step 4 above
+(your Linux folders are under drive `Z:`).
 
 ## Player set-up
 
@@ -94,6 +115,10 @@ That needs about 1 GB per hour of 44.1/48 kHz music, more for hi-res.
   BD-Live storage. Formatting the card in the player's setup menu is the safest
   start, and BD-Live (disc) access must not be set to Prohibit. Needs v1.4 or later
   of the disc.
+* **PlayStation 5:** nothing to set up. When it asks whether to allow BD-Live for
+  the disc, say yes.
+* **Xbox Series X:** install Microsoft's free *Blu-ray Player* app (the console
+  offers it the first time you insert a disc). No settings needed.
 
 If the player shows nothing at all on an older TV or monitor, set the player's
 24 Hz output option to Off. The disc asks for 1080i output.
