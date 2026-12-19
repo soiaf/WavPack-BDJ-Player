@@ -125,6 +125,8 @@ public class BenchXlet implements Xlet {
         add("-- resample 44.1->48 kHz, x real time");
         add("64 taps " + fmt(resample(64, 5)) + " | 48 taps " + fmt(resample(48, 5))
             + " | 32 taps " + fmt(resample(32, 5)));
+        add("64-tap method picked at start-up: " + (Resampler.getFastMode() == 2
+            ? "one expression (suits no JIT)" : Resampler.getFastMode() == 1 ? "loop (suits a JIT)" : "?"));
         add("convert to/from float " + fmt(convert(10)) + "x | stream " + fmt(mux(5)) + "x");
 
         add("-- storage writes, MB/s (16 MB each)");

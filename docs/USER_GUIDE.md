@@ -105,12 +105,19 @@ ImgBurn under [Wine](https://www.winehq.org) also works, following step 4 above
 
 The disc keeps decoded music in the player's **BD-Live storage** (local storage).
 That needs about 1 GB per hour of 44.1/48 kHz music, more for hi-res.
+With less space the disc still plays, but keeps less: when storage runs short it
+first drops the albums played longest ago, then keeps only the part of the album
+that is playing now (each album then decodes again when you next play it). As a
+rough guide, playing needs at least about 50 MB free for 44.1/48 kHz music and
+about 100 MB for 88.2/96 kHz. If there isn't enough, the disc says so on screen.
 
 * **PlayStation 3:** nothing to set up. It uses the hard drive.
 * **Oppo UDP-203 and similar standalone players:** the internal storage is small.
   Plug in a USB stick (16 GB or more is plenty). In the player's Setup menu, find
   *Persistent Storage* / *Storage Device*, choose the **USB drive**, and restart the
-  player. Plugging the stick in isn't enough; it has to be selected there.
+  player. Plugging the stick in isn't enough; it has to be selected there. If the
+  disc says *No storage available*, plug the stick in, then eject the disc and put
+  it back in (the Oppo doesn't notice a stick plugged in while the disc runs).
 * **Panasonic (e.g. DMP-UB900):** insert an SD card; the player uses it as its
   BD-Live storage. Formatting the card in the player's setup menu is the safest
   start, and BD-Live (disc) access must not be set to Prohibit. Needs v1.4 or later

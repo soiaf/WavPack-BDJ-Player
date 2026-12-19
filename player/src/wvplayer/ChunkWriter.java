@@ -66,7 +66,7 @@ final class ChunkWriter {
 
     /** "decoding at 3.1x real time (decode 9.6x, resample 8.2x, ...)" for the run so far, or null. */
     String speedReport() {
-        long wall = System.currentTimeMillis() - tStart;
+        long wall = Clock.now() - tStart;
         if (outRate == 0 || outFrames < outRate || wall < 200) return null;
         double sec = outFrames / (double) outRate;
         long other = wall - tDecode - tConvert - tMux - tWrite - tWait - tEnable;
@@ -88,31 +88,31 @@ final class ChunkWriter {
         final OutputStream o;
         TimedOut(OutputStream o) { this.o = o; }
         public void write(int b) throws IOException {
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             o.write(b);
-            tWrite += System.currentTimeMillis() - t0;
+            tWrite += Clock.now() - t0;
         }
         public void write(byte[] b, int off, int len) throws IOException {
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             o.write(b, off, len);
-            tWrite += System.currentTimeMillis() - t0;
+            tWrite += Clock.now() - t0;
         }
         public void flush() throws IOException {
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             o.flush();
-            tWrite += System.currentTimeMillis() - t0;
+            tWrite += Clock.now() - t0;
         }
         public void close() throws IOException {
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             o.close();
-            tWrite += System.currentTimeMillis() - t0;
+            tWrite += Clock.now() - t0;
         }
     }
 
     /** Writes group g from chunk c0 (which must not be enabled). Returns the chunks written. */
     int write(int g, int c0) throws Exception {
         tDecode = tConvert = tMux = tWrite = tWait = tEnable = outFrames = 0;
-        tStart = System.currentTimeMillis();
+        tStart = Clock.now();
         final Layout.Group G = lay.groups[g];
         outRate = G.outRate;
         final int[] written = { 0 };
@@ -124,15 +124,15 @@ final class ChunkWriter {
                 stage = "finishing chunk " + G.clip(n);
                 // no fd.sync(): forcing each chunk to the medium cost up to 20x the write
                 // time on the Oppo (benchmark v2), and the player reads it through the same cache
-                long t0 = System.currentTimeMillis();
+                long t0 = Clock.now();
                 os.flush();
                 os.close();
-                tWrite += System.currentTimeMillis() - t0;
+                tWrite += Clock.now() - t0;
                 fos[0] = null;
                 stage = "enabling chunk " + G.clip(n);
-                t0 = System.currentTimeMillis();
+                t0 = Clock.now();
                 host.chunkWritten(G.clip(n));
-                tEnable += System.currentTimeMillis() - t0;
+                tEnable += Clock.now() - t0;
                 stage = "writing chunk " + (G.clip(n) + 1);
                 written[0]++;
             }
@@ -194,9 +194,9 @@ final class ChunkWriter {
                         break;
                     }
                     stage = decodingStage;
-                    long t0 = System.currentTimeMillis();
+                    long t0 = Clock.now();
                     int got = (int) WavPackUtils.WavpackUnpackSamples(wpc, samples, perCall);
-                    long t1 = System.currentTimeMillis();
+                    long t1 = Clock.now();
                     tDecode += t1 - t0;
                     if (got <= 0) break;
                     if (got > left) got = (int) left;
@@ -217,12 +217,12 @@ final class ChunkWriter {
                         int of = rs.process(fin, frames, fout);
                         nb = Preparer.floatToPcm24(fout, of, pcm);
                     }
-                    long t2 = System.currentTimeMillis();
+                    long t2 = Clock.now();
                     tConvert += t2 - t1;
                     stage = writingStage;
                     long w0 = tWrite + tWait + tEnable;
                     w.writePcm(pcm, 0, nb);
-                    tMux += System.currentTimeMillis() - t2 - (tWrite + tWait + tEnable - w0);
+                    tMux += Clock.now() - t2 - (tWrite + tWait + tEnable - w0);
                     outFrames += nb / (2 * outBytes);
                     done += frames;
                     host.decoded(done);
@@ -273,13 +273,13 @@ final class ChunkWriter {
     private OutputStream open(Layout.Group G, int c, FileOutputStream[] fos) throws IOException {
         int clip = G.clip(c);
         stage = "making room for chunk " + clip;
-        long t0 = System.currentTimeMillis();
+        long t0 = Clock.now();
         host.needSpace(chunkBytes(G, c));
-        tWait += System.currentTimeMillis() - t0;
+        tWait += Clock.now() - t0;
         stage = "creating chunk file " + clip;
-        t0 = System.currentTimeMillis();
+        t0 = Clock.now();
         fos[0] = new FileOutputStream(new File(dir, Layout.five(clip) + ".m2t"));
-        tWrite += System.currentTimeMillis() - t0;
+        tWrite += Clock.now() - t0;
         stage = "writing chunk " + clip;
         return new BufferedOutputStream(new TimedOut(fos[0]), 256 * 1024);
     }

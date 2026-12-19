@@ -6,6 +6,13 @@
  * one Resampler join without a gap or click.
  *
  * Java 1.3-level code, float arithmetic.
+ *
+ * Speed: for 64-tap stereo there are two ways of computing each output, with the
+ * same additions in the same order, so the output is bit-identical either way. The
+ * plain loop suits players with a JIT compiler; one long expression (dot64) needs
+ * about a third fewer bytecodes and suits players that interpret Java (PS5, Xbox).
+ * The first Resampler created times both for a fraction of a second and every
+ * Resampler then uses the faster one.
  */
 package bdclip;
 
@@ -20,6 +27,10 @@ public class Resampler {
     private long inCount = 0;              // input samples consumed (per channel)
     private long outCount = 0;             // output samples produced
     private final int delay;               // group delay in input samples
+    private boolean useDot64;              // which bit-identical method emit() uses
+
+    /** 0 = not yet timed, 1 = loop was faster, 2 = dot64 was faster. */
+    private static int fastMode = 0;
 
     /**
      * @param inRate    e.g. 44100
@@ -60,7 +71,77 @@ public class Resampler {
             for (int k = 0; k < taps; k++) sum += coef[p][k];
             for (int k = 0; k < taps; k++) coef[p][k] = (float) (coef[p][k] / sum);
         }
+        if (channels == 2 && taps == 64) {
+            useDot64 = (chooseMode(this) == 2);
+        }
     }
+
+    /** A copy for timing: shares the (read-only) coefficients, fresh history. */
+    private Resampler(Resampler src) {
+        this.up = src.up;
+        this.down = src.down;
+        this.taps = src.taps;
+        this.channels = src.channels;
+        this.delay = src.delay;
+        this.coef = src.coef;
+        this.hist = new float[channels][2 * taps];
+    }
+
+    private static synchronized int chooseMode(Resampler model) {
+        if (fastMode == 0) {
+            fastMode = timeBoth(model);
+        }
+        return fastMode;
+    }
+
+    /**
+     * Resample noise both ways, alternating, three rounds of about 30 ms each, and
+     * compare the last two rounds (the first lets a JIT compile both). About 0.2 s,
+     * once per run. Uses currentTimeMillis, as System.nanoTime is not in Java 1.3; a
+     * round in which the system clock is set (a jump) is measured again.
+     */
+    private static int timeBoth(Resampler model) {
+        Resampler t = new Resampler(model);
+        float[] in = new float[441 * 2];
+        int seed = 12345;
+        for (int i = 0; i < in.length; i++) {
+            seed = seed * 1103515245 + 12345;
+            in[i] = ((seed >> 8) & 0xffff) / 65536.0f * 0.2f - 0.1f;
+        }
+        float[] out = new float[(441 * 160 / 147 + 4) * 2];
+        long loopBatches = 0, loopMs = 0, dotBatches = 0, dotMs = 0;
+        int bad = 0;
+        for (int round = 0; round < 3; round++) {
+            for (int m = 0; m < 2; m++) {
+                t.useDot64 = (m == 1);
+                long start = System.currentTimeMillis();
+                long now;
+                while ((now = System.currentTimeMillis()) == start) { }  // start on a tick
+                start = now;
+                long n = 0;
+                do {
+                    t.process(in, 441, out);
+                    n++;
+                    now = System.currentTimeMillis();
+                } while (now - start < 30 && now >= start);
+                if (now < start || now - start > 1000) {
+                    // the system clock was set during this measurement: run the round again
+                    if (++bad > 5) return 2;     // keep failing: the no-JIT choice, never slow
+                    round--;
+                    break;
+                }
+                if (round > 0) {
+                    if (m == 1) { dotBatches += n; dotMs += now - start; }
+                    else { loopBatches += n; loopMs += now - start; }
+                }
+            }
+        }
+        // faster = more batches per millisecond (cross-multiplied to stay in integers)
+        return (dotBatches * loopMs > loopBatches * dotMs) ? 2 : 1;
+    }
+
+    /** Which method the timing picked: 0 not yet timed, 1 loop, 2 one expression. */
+    public static int getFastMode() { return fastMode; }
 
     /**
      * Feed interleaved samples (any scale) and receive interleaved output.
@@ -114,7 +195,10 @@ public class Resampler {
             int back = (int) (inCount - 1 - (base + delay));
             int newestPos = histPos - 1 + taps - back;        // in [0, 2*taps)
             float[] h = coef[phase];
-            if (channels == 2 && (taps & 3) == 0) {
+            if (useDot64) {
+                out[o++] = dot64(h, hist[0], newestPos);
+                out[o++] = dot64(h, hist[1], newestPos);
+            } else if (channels == 2 && (taps & 3) == 0) {
                 // both channels in one pass, unrolled by 4; same additions in the same
                 // order as the plain loop below, so the output is bit-identical (just
                 // far fewer bytecodes per sample on players without a JIT)
@@ -149,6 +233,78 @@ public class Resampler {
             outCount++;
         }
         return o;
+    }
+
+    /**
+     * 64-tap dot product, newest sample first, as one expression so the running sum
+     * stays on the operand stack. Same additions in the same order as the loop above.
+     */
+    private static float dot64(float[] h, float[] x, int j) {
+        return 0f
+            + h[0] * x[j]
+            + h[1] * x[j - 1]
+            + h[2] * x[j - 2]
+            + h[3] * x[j - 3]
+            + h[4] * x[j - 4]
+            + h[5] * x[j - 5]
+            + h[6] * x[j - 6]
+            + h[7] * x[j - 7]
+            + h[8] * x[j - 8]
+            + h[9] * x[j - 9]
+            + h[10] * x[j - 10]
+            + h[11] * x[j - 11]
+            + h[12] * x[j - 12]
+            + h[13] * x[j - 13]
+            + h[14] * x[j - 14]
+            + h[15] * x[j - 15]
+            + h[16] * x[j - 16]
+            + h[17] * x[j - 17]
+            + h[18] * x[j - 18]
+            + h[19] * x[j - 19]
+            + h[20] * x[j - 20]
+            + h[21] * x[j - 21]
+            + h[22] * x[j - 22]
+            + h[23] * x[j - 23]
+            + h[24] * x[j - 24]
+            + h[25] * x[j - 25]
+            + h[26] * x[j - 26]
+            + h[27] * x[j - 27]
+            + h[28] * x[j - 28]
+            + h[29] * x[j - 29]
+            + h[30] * x[j - 30]
+            + h[31] * x[j - 31]
+            + h[32] * x[j - 32]
+            + h[33] * x[j - 33]
+            + h[34] * x[j - 34]
+            + h[35] * x[j - 35]
+            + h[36] * x[j - 36]
+            + h[37] * x[j - 37]
+            + h[38] * x[j - 38]
+            + h[39] * x[j - 39]
+            + h[40] * x[j - 40]
+            + h[41] * x[j - 41]
+            + h[42] * x[j - 42]
+            + h[43] * x[j - 43]
+            + h[44] * x[j - 44]
+            + h[45] * x[j - 45]
+            + h[46] * x[j - 46]
+            + h[47] * x[j - 47]
+            + h[48] * x[j - 48]
+            + h[49] * x[j - 49]
+            + h[50] * x[j - 50]
+            + h[51] * x[j - 51]
+            + h[52] * x[j - 52]
+            + h[53] * x[j - 53]
+            + h[54] * x[j - 54]
+            + h[55] * x[j - 55]
+            + h[56] * x[j - 56]
+            + h[57] * x[j - 57]
+            + h[58] * x[j - 58]
+            + h[59] * x[j - 59]
+            + h[60] * x[j - 60]
+            + h[61] * x[j - 61]
+            + h[62] * x[j - 62]
+            + h[63] * x[j - 63];
     }
 
     public long getOutputFrames() { return outCount; }

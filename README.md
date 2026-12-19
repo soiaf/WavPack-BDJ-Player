@@ -24,7 +24,8 @@ the album is decoded in the background while you listen.
   64-tap windowed-sinc filter.
 - Decoded music is kept in the player's BD-Live storage, so an album played once
   starts instantly next time. When storage fills up, the album played longest ago
-  is released.
+  is released. With very little storage (from about 50 MB free) the disc still
+  plays, keeping only the part of the album that is playing (from v1.5).
 - Optional "decode all albums in the background" mode
 - Lyrics: timed (`.lrc`) lyrics follow the song, plain-text lyrics show in full
 - Burn-in protection: the now-playing view drifts slowly around the screen, and a
@@ -38,8 +39,8 @@ the album is decoded in the background while you listen.
 | Sony PlayStation 3 | **Works** |
 | Oppo UDP-203 | **Works**. Select a USB stick as its storage (see the user guide). It decodes 32-bit 44.1 kHz files at about 4.7x real time. |
 | Panasonic DMP-UB900 | **Works** (from v1.4). Insert an SD card as its BD-Live storage (see the user guide). It decodes 16-bit 44.1 kHz files at about 23x real time; writing to the SD card is slower than on the other players, but the whole pipeline still runs at about 2.8x real time. |
-| Sony PlayStation 5 | **Works**. Allow BD-Live when it asks. Its Java is slower than the other players' (16-bit 44.1 kHz decodes at about 10x real time, the whole pipeline about 3x). A 96 kHz / 24-bit file played fine in testing. |
-| Microsoft Xbox Series X | **Works**, with Microsoft's free *Blu-ray Player* app. Speed is close to the PS5's (whole pipeline about 2.6x real time). A 96 kHz / 24-bit file played fine in testing. |
+| Sony PlayStation 5 | **Works**. Allow BD-Live when it asks. Its Java runs without a JIT compiler, so it is slower than the other players' (with v1.4: 16-bit 44.1 kHz decodes at about 10x real time, the whole pipeline about 3x; v1.5 is faster, not yet measured on the PS5). A 96 kHz / 24-bit file played fine in testing. |
+| Microsoft Xbox Series X | **Works**, with Microsoft's free *Blu-ray Player* app. Like the PS5 it runs Java without a JIT compiler; v1.5 made the whole pipeline about 27% faster there (about 3.3x real time, up from 2.6x). A 96 kHz / 24-bit file played fine in testing. |
 
 Other players are untested. The disc needs a player whose BD-J supports **local
 storage with the virtual file system** (Blu-ray Profile 1.1 "Bonus View" or Profile 2
@@ -100,7 +101,8 @@ On Linux, macOS or Windows (WSL), you need:
 - Python 3 with the `cryptography` package
 - `openssl`
 - `ffmpeg` (only for the benchmark disc's test files)
-- a clone of the [Java WavPack decoder](https://github.com/soiaf/Java-WavPack-Decoder), v1.1 or later
+- a clone of the [Java WavPack decoder](https://github.com/soiaf/Java-WavPack-Decoder), v1.2 or later
+  (December 2026: faster on players without a JIT compiler)
 - a clone of [bdj-sdk](https://github.com/john-tornblom/bdj-sdk). Only its
   `target/lib/enhanced-stubs.zip` (the BD-J platform API) is used, to compile against.
 

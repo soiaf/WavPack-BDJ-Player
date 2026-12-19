@@ -90,6 +90,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     private volatile int state = S_STARTING;
     private volatile String headline = "Starting...";
+    private volatile boolean retryOnOk;              // error screen: OK runs the start-up again
     private volatile String detail = "";
     private volatile double progress = -1;
     private volatile boolean cancel = false;
@@ -124,7 +125,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     // artwork + idle "now playing" view
     private Art art;
-    private volatile long lastKey = System.currentTimeMillis();
+    private volatile long lastKey = Clock.now();
     static final long IDLE_MS = 60000;
 
     // lyrics (lyrics/NNNNN.txt from the PC tool)
@@ -219,6 +220,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             readIds();
             budaDir = findStorage();
             if (budaDir == null) return;
+            if (!storageUsable()) return;
             loadDiag();
             art = new Art(screen, this);
             libDir = vfsRoot + "/BDMV/JAR/00000/vfs/lib";
@@ -354,6 +356,37 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
              + "menu (some need a USB drive or SD card). If it still fails, please report it at "
              + "github.com/soiaf/WavPack-BDJ-Player with a photo of this screen.");
         return null;
+    }
+
+    /**
+     * Can this disc's storage folder be used right now? Players with no built-in storage
+     * (the Oppo UDP-203, for one) refuse even to look at it while no USB drive is in, so
+     * say that in plain words, and let OK try again after a drive has been plugged in.
+     */
+    private boolean storageUsable() {
+        String why;
+        try {
+            if (budaDir.isDirectory() || budaDir.mkdirs()) return true;
+            why = "cannot create " + budaDir;
+        } catch (SecurityException e) {
+            why = e.toString();
+        } catch (Throwable t) {
+            why = t.toString();
+        }
+        log("storage not usable: " + why);
+        retryOnOk = true;
+        state = S_ERROR;
+        headline = "No storage available";
+        detail = "To play music this disc needs the player's BD-Live storage, and there is none "
+               + "available at the moment. Players without built-in storage, such as the Oppo "
+               + "UDP-203, need a USB stick plugged in, and some need BD-Live storage turned on in "
+               + "the setup menu.";
+        progress = -1;
+        diag = false;
+        System.out.println("[WvPlayer] storage not usable: " + why);
+        repaint();
+        background(new Runnable() { public void run() { startClock(); } });   // for the screensaver
+        return false;
     }
 
     /** Why storage was refused: what the player grants this disc (for a photo of the screen). */
@@ -702,7 +735,14 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     private volatile long freeCache = -2;               // -2 unknown yet, -1 the player doesn't say
     private final Hashtable recent = new Hashtable();  // album playlist -> last played (ms), oldest evicted first
-    static final long MARGIN = 30L << 20;
+    static final long MARGIN = 30L << 20;               // kept free normally
+    static final long MIN_MARGIN = 4L << 20;            // last resort, when nothing else can go
+
+    /** Not enough storage: shown in plain words (no stack trace), and not retried. */
+    static final class StorageFull extends IOException {
+        final boolean quiet;                             // playback stopped while waiting: just log it
+        StorageFull(String s, boolean quiet) { super(s); this.quiet = quiet; }
+    }
 
     /** Free bytes in this disc's local storage (binding unit data area), or -1 if the player doesn't say. */
     private long freeSpace() {
@@ -728,7 +768,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     }
 
     private void touchRecent(Catalog.Album al) {
-        recent.put(String.valueOf(al.playlistId()), new Long(System.currentTimeMillis()));
+        recent.put(String.valueOf(al.playlistId()), new Long(System.currentTimeMillis()));   // real date: kept between sessions
         StringBuffer b = new StringBuffer();
         java.util.Enumeration e = recent.keys();
         while (e.hasMoreElements()) {
@@ -742,7 +782,10 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     /**
      * Makes room for a chunk: if storage is short, releases the decoded chunks of the
-     * least recently played other albums (they decode again when next played).
+     * least recently played other albums (they decode again when next played). If only
+     * the album being written is left, the reserve drops to MIN_MARGIN and, while it is
+     * playing, chunks already played are released as playback moves on (a rolling buffer:
+     * about two chunks plus MIN_MARGIN is enough to play).
      */
     private void makeRoom(Catalog.Album writing, long bytes) throws IOException {
         long free = freeSpace();
@@ -762,46 +805,88 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                     victim = a;
                 }
             }
-            if (victim == null) {
-                // only the album being played is left: release what has been played,
-                // and if decoding is far enough ahead, wait for playback to catch up
-                if (current == null || current != writing) break;
-                boolean told = false;
-                while (free < bytes + MARGIN) {
-                    if (writerStop || cancel) throw new IOException("stopped");
-                    int pc = positionClip(current);
-                    if (pc > current.firstClip + 1) {
-                        int freed = release(current, pc - 1);
-                        if (freed > 0) log("Storage full: released " + freed + " already played chunk" + (freed == 1 ? "" : "s"));
-                    }
-                    free = freeSpace();
-                    if (free >= bytes + MARGIN) break;
-                    if (!told) {
-                        notice("Storage full: decoding waits for playback to catch up");
-                        told = true;
-                    }
-                    try { Thread.sleep(2000); } catch (InterruptedException e) { }
-                    if (player == null || playAlbum != current) break;
-                }
-                break;
-            }
+            if (victim == null) break;
             int freed = release(victim, Integer.MAX_VALUE);
             if (freed == 0) {
                 releaseRefused = true;
-                notice("Storage is full and the player won't free any space: decoding has to wait");
+                log("Storage is full and the player won't free any space");
                 break;
             }
             log("Storage full: released " + freed + " decoded chunk" + (freed == 1 ? "" : "s") + " of " + victim.label());
             free = freeSpace();
         }
-        if (free < bytes + MARGIN) {
-            throw new IOException("the player's storage is full (" + (free >> 20) + " MB free) - see README: "
-                                  + "use a larger USB drive as the player's BD-Live storage, or Remove library");
+        if (free >= bytes + MIN_MARGIN) return;
+        // only the album being written is left: while it plays, release what has been
+        // played, and wait for playback to catch up if decoding is far enough ahead
+        if (current != null && current == writing) {
+            boolean told = false;
+            while (free < bytes + MIN_MARGIN) {
+                if (writerStop || cancel) throw new IOException("stopped");
+                int before = releaseBound(current);
+                if (before > current.firstClip) {
+                    int freed = release(current, before);
+                    if (freed > 0) log("Storage full: released " + freed + " already played chunk" + (freed == 1 ? "" : "s"));
+                }
+                free = freeSpace();
+                if (free >= bytes + MIN_MARGIN) return;
+                if (onlyPlayingChunkLeft(current)) {
+                    // nothing more can ever be freed: this storage is too small for the album
+                    throw new StorageFull(tooSmall(writing, free), false);
+                }
+                if (!told) {
+                    log("Storage full: decoding waits for playback to catch up");
+                    told = true;
+                }
+                try { Thread.sleep(1000); } catch (InterruptedException e) { }
+                if (player == null || playAlbum != current) {
+                    throw new StorageFull("decoding stopped: playback moved on while waiting for storage", true);
+                }
+            }
+            return;
         }
+        throw new StorageFull(tooSmall(writing, free), false);
     }
 
-    /** Clip at the current playback position of album al, or -1. */
-    private int positionClip(Catalog.Album al) {
+    private String tooSmall(Catalog.Album al, long free) {
+        long need = (2 * largestChunk(al) + MIN_MARGIN + (1 << 20)) >> 20;
+        return "Not enough free space in the player's storage to play this album: "
+               + Math.max(0, free >> 20) + " MB free, it needs about " + need + " MB. Use a USB "
+               + "drive with more free space as the player's BD-Live storage.";
+    }
+
+    /** True if the chunk playing now is the only decoded chunk of album al. */
+    private boolean onlyPlayingChunkLeft(Catalog.Album al) {
+        int pc = releaseBound(al, 0);
+        if (pc < 0) return false;
+        for (int c = al.firstClip; c < al.firstClip + al.clips; c++) {
+            if (c != pc && isEnabled(c)) return false;
+        }
+        return true;
+    }
+
+    /** Largest chunk estimate of an album, in bytes. */
+    private long largestChunk(Catalog.Album al) {
+        long m = 0;
+        try {
+            Layout L = layout(al);
+            for (int g = 0; g < L.groups.length; g++) {
+                for (int c = 0; c < L.groups[g].chunks(); c++) m = Math.max(m, ChunkWriter.chunkBytes(L.groups[g], c));
+            }
+        } catch (Throwable t) { }
+        return m;
+    }
+
+    /**
+     * Chunks of album al below the returned clip have been played and can go: the
+     * chunk playing now stays, and so does the one before it until playback is 5 s
+     * into the current one (the player may still be reading across the boundary).
+     */
+    private int releaseBound(Catalog.Album al) {
+        return releaseBound(al, 5);
+    }
+
+    /** As above with a given guard in seconds; with 0 it is the clip playing now. */
+    private int releaseBound(Catalog.Album al, int guardSec) {
         Layout L = (Layout) layouts.get(al);
         if (L == null) return -1;
         double base = 0;
@@ -809,7 +894,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             Layout.Group G = L.groups[g];
             double dur = (G.out45[G.chunks() - 1] - G.in45[0]) / 45000.0;
             if (position < base + dur || g == L.groups.length - 1) {
-                return G.clip(G.chunkAt(G.in45[0] + (long) (Math.max(0, position - base) * 45000)));
+                long t45 = G.in45[0] + (long) (Math.max(0, position - base) * 45000);
+                int c = G.chunkAt(t45);
+                return (t45 - G.in45[c] >= guardSec * 45000L) ? G.clip(c) : G.clip(c) - 1;
             }
             base += dur;
         }
@@ -936,6 +1023,16 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                     break;
                 } catch (Throwable t) {
                     if (writerStop || cancel) break;                // interrupted on purpose
+                    if (t instanceof StorageFull) {                 // plain words, no retries
+                        if (((StorageFull) t).quiet) log(t.getMessage());
+                        else {
+                            storageMsg = t.getMessage();
+                            log(t.getMessage());
+                            repaint();
+                        }
+                        failedAlbum = j.al;
+                        break;
+                    }
                     String stage = (currentWriter != null) ? currentWriter.stage : "?";
                     long fs = freeSpace();
                     problem("Decoding " + j.al.title + " failed while " + stage + ": " + t + where(t)
@@ -996,7 +1093,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 continue;
             }
             writerNextClip = G.clip(c);
-            chunkStartAt = System.currentTimeMillis();
+            chunkStartAt = Clock.now();
             int n = w.write(g, c);
             c += Math.max(1, n);
         }
@@ -1042,7 +1139,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
     private volatile String speedLine;
 
     private void measureSpeed(Catalog.Album al, int clip) {
-        long now = System.currentTimeMillis();
+        long now = Clock.now();
         long ms = now - chunkStartAt;
         chunkStartAt = now;
         try {
@@ -1199,7 +1296,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         if (target < 0) return;                                 // this chunk and the next are ready
         if (target == c + 1 && G.in45[c + 1] - t45 > 30L * 45000) return;   // plenty of time
         if (writingAlbum == al && writerNextClip == G.clip(target)) return; // already on it
-        long now = System.currentTimeMillis();
+        long now = Clock.now();
         if (now - lastFollow < 3000) return;
         lastFollow = now;
         want(new Job(al, g, target));
@@ -1267,7 +1364,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     private synchronized void handleKey(int k) {
         boolean wasIdle = idleView() || saverView();
-        lastKey = System.currentTimeMillis();
+        lastKey = Clock.now();
         if (wasIdle) {
             repaint();
             return;
@@ -1322,6 +1419,16 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                     }
                 }
             }
+        } else if (state == S_ERROR && k == KeyEvent.VK_ENTER && retryOnOk) {
+            retryOnOk = false;
+            state = S_STARTING;
+            headline = "Checking the storage again...";
+            detail = "";
+            new Thread(new Runnable() {
+                public void run() {
+                    startup();
+                }
+            }, "wv-startup").start();
         } else if (state == S_ERROR && k == KeyEvent.VK_ENTER && catalog != null && albumDone.length > 0) {
             showAlbums();
         }
@@ -1383,6 +1490,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
      * its start, waits until that chunk is enabled, then plays (or jumps).
      */
     private void play(Library lib, Catalog.Album al, int track, int seq) {
+        storageMsg = null;                              // a new try: the old reason may not apply
         lyricsOf(al);
         Layout L;
         try {
@@ -1420,9 +1528,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             waitLib = lib;
             if (seq == playSeq) waitingFor = track;
             repaint();
-            long end = System.currentTimeMillis() + 120000;
+            long end = Clock.now() + 120000;
             while (!isEnabled(G.clip(c)) && seq == playSeq && !cancel && failedAlbum != al
-                   && System.currentTimeMillis() < end) {
+                   && Clock.now() < end) {
                 try { Thread.sleep(100); } catch (InterruptedException e) { }
             }
             if (seq == playSeq) waitingFor = -1;
@@ -1438,9 +1546,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             waitLib = lib;
             if (seq == playSeq) waitingFor = track;
             repaint();
-            long end2 = System.currentTimeMillis() + 120000;
+            long end2 = Clock.now() + 120000;
             while (!isEnabled(G.clip(c + 1)) && seq == playSeq && !cancel && failedAlbum != al
-                   && System.currentTimeMillis() < end2) {
+                   && Clock.now() < end2) {
                 try { Thread.sleep(100); } catch (InterruptedException e) { }
             }
             if (seq == playSeq) waitingFor = -1;
@@ -1528,8 +1636,8 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             idle = p;
             listen(p);
             p.realize();
-            long end = System.currentTimeMillis() + 5000;
-            while (p.getState() < Player.Realized && System.currentTimeMillis() < end) Thread.sleep(50);
+            long end = Clock.now() + 5000;
+            while (p.getState() < Player.Realized && Clock.now() < end) Thread.sleep(50);
             p.start();
         } catch (Throwable t) {
             noIdle = true;
@@ -1604,15 +1712,15 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         playLib = lib;
         playAlbum = al;
         playing = track;
-        userJumpAt = System.currentTimeMillis();
+        userJumpAt = Clock.now();
         starved = false;
         lastPos = lib.tracks[track].offsetSec;
         try {
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             try { p.stop(); } catch (Throwable e) { }
-            switchedAt = System.currentTimeMillis();
+            switchedAt = Clock.now();
             ctl.selectPlayList(new BDLocator(loc));
-            startedAt = System.currentTimeMillis();
+            startedAt = Clock.now();
             lastEvent = "";
             p.start();
             if (!settle(p, lib, track, t0)) {
@@ -1640,12 +1748,12 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         // wait until the media time starts moving (players differ in how long they take)
         Thread.sleep(300);
         double first = p.getMediaTime().getSeconds(), mt = first;
-        while (System.currentTimeMillis() - t0 < 8000 && player == p) {
+        while (Clock.now() - t0 < 8000 && player == p) {
             Thread.sleep(250);
             mt = p.getMediaTime().getSeconds();
             if (Math.abs(mt - first) > 0.3) break;
         }
-        double el = (System.currentTimeMillis() - t0) / 1000.0;
+        double el = (Clock.now() - t0) / 1000.0;
         log("track " + (track + 1) + " (chapter " + (markIndex(lib, track) + 1) + "): time " + secs(first) + " -> "
             + secs(mt) + " s after " + secs(el) + " s" + (Math.abs(mt - first) <= 0.3 ? " - NOT MOVING" : ""));
         if (mt > t.offsetSec - 1 && mt < t.offsetSec + el + 2) {
@@ -1677,7 +1785,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         playLib = lib;
         playAlbum = al;
         playing = track;
-        userJumpAt = System.currentTimeMillis();
+        userJumpAt = Clock.now();
         starved = false;
         lastPos = lib.tracks[track].offsetSec;
         Library.Track t = lib.tracks[track];
@@ -1700,8 +1808,8 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             player = p;
             listen(p);
             p.realize();
-            long end = System.currentTimeMillis() + 5000;
-            while (p.getState() < Player.Realized && System.currentTimeMillis() < end) Thread.sleep(50);
+            long end = Clock.now() + 5000;
+            while (p.getState() < Player.Realized && Clock.now() < end) Thread.sleep(50);
             try {
                 GainControl g = p.getGainControl();
                 if (g != null) {
@@ -1709,9 +1817,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                     g.setLevel(1.0f);
                 }
             } catch (Throwable e) { }
-            startedAt = System.currentTimeMillis();
+            startedAt = Clock.now();
             lastEvent = "";
-            long t0 = System.currentTimeMillis();
+            long t0 = Clock.now();
             p.start();
             settle(p, lib, track, t0);
             baseKnown = true;
@@ -1728,7 +1836,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
         if (noSeek) return false;
         try {
             double target = mediaBase + playLib.tracks[track].offsetSec;
-            userJumpAt = System.currentTimeMillis();
+            userJumpAt = Clock.now();
             lastPos = playLib.tracks[track].offsetSec;
             player.setMediaTime(new Time(target));
             Thread.sleep(700);
@@ -1790,7 +1898,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             public void run() {
                 while (!cancel) {
                     try {
-                        saverTick(System.currentTimeMillis());   // before anything that can skip the tick
+                        saverTick(Clock.now());   // before anything that can skip the tick
                         Player p = player;
                         if (p == null || playLib == null || !baseKnown) {
                             toastExpiry();
@@ -1798,7 +1906,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                             continue;
                         }
                         double raw = p.getMediaTime().getSeconds() - mediaBase;
-                        long nowMs = System.currentTimeMillis();
+                        long nowMs = Clock.now();
                         boolean ours = nowMs - userJumpAt < 3000;
                         // some players report 0 (or jump back) while starved of data: ignore that,
                         // unless the time then moves on from there - a real jump back, such as the
@@ -1949,11 +2057,12 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
      */
     private volatile boolean diag = false;
     private volatile String toast;
+    private volatile String storageMsg;              // "not enough storage": stays up until the next play
     private volatile long toastAt;
 
     void notice(String s) {
         toast = s;
-        toastAt = System.currentTimeMillis();
+        toastAt = Clock.now();
         log(s);
     }
 
@@ -2072,7 +2181,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     /** Redraws once when a message's time is up, so it disappears. */
     private void toastExpiry() {
-        boolean vis = toast != null && System.currentTimeMillis() - toastAt < TOAST_MS;
+        boolean vis = toast != null && Clock.now() - toastAt < TOAST_MS;
         if (vis != toastVisible) {
             toastVisible = vis;
             repaint();
@@ -2159,7 +2268,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     /** Now-playing view: a minute after the last key, while a track is loaded (playing or paused). */
     private boolean idleView() {
-        long now = System.currentTimeMillis();
+        long now = Clock.now();
         return playing >= 0 && playLib != null && (state == S_ALBUMS || state == S_TRACKS)
                && now - lastKey > (timedLyricsShown() != null ? LYRICS_MS : IDLE_MS);
     }
@@ -2168,11 +2277,11 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
     /** Screensaver: five minutes after the last key, on any other screen. */
     private boolean saverView() {
-        return !idleView() && System.currentTimeMillis() - lastKey > SAVER_MS;
+        return !idleView() && Clock.now() - lastKey > SAVER_MS;
     }
 
     private boolean paused() {
-        return playing >= 0 && !starved && waitingFor < 0 && System.currentTimeMillis() - lastMove > 3000;
+        return playing >= 0 && !starved && waitingFor < 0 && Clock.now() - lastMove > 3000;
     }
 
     /** Position along 0..range that moves at speed px/s and bounces at the ends. */
@@ -2250,7 +2359,12 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 lines++;
             }
             if (progress >= 0) bar(110, Math.max(190, y - 8), 1700, 22, progress);
-            if (state == S_ERROR && catalog != null) text("Press OK for the album list", 110, y + 60, 28, new Color(255, 210, 90), 60);
+            if (state == S_ERROR && retryOnOk) {
+                text("Then eject the disc and put it back in (on some players, pressing OK is enough).",
+                     110, y + 60, 28, new Color(255, 210, 90), 90);
+            } else if (state == S_ERROR && catalog != null && albumDone.length > 0) {
+                text("Press OK for the album list", 110, y + 60, 28, new Color(255, 210, 90), 60);
+            }
         }
 
         private void paintAlbums() {
@@ -2403,7 +2517,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             Library.Track t = playLib.tracks[playing];
             Art.Pic cover = art.peek(playingCoverKey(), s(600));
             npCover = cover != null;
-            int[] p = npPos(System.currentTimeMillis(), npCover);
+            int[] p = npPos(Clock.now(), npCover);
             int x0 = p[0], y0 = p[1];
             int tx = x0;
             if (cover != null) {
@@ -2453,7 +2567,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             Library.Track t = playLib.tracks[playing];
             Art.Pic cover = art.peek(playingCoverKey(), s(520));
             npCover = cover != null;
-            int[] p = npPos(System.currentTimeMillis(), npCover);
+            int[] p = npPos(Clock.now(), npCover);
             int x0 = p[0], y0 = p[1];
             int tx = x0, w = NP_W_TEXT;
             if (cover != null) {
@@ -2492,7 +2606,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
             Library.Track t = playLib.tracks[playing];
             Art.Pic cover = art.peek(playingCoverKey(), s(300));
             npCover = true;                                // always the wide block
-            int[] p = npPos(System.currentTimeMillis(), true);
+            int[] p = npPos(Clock.now(), true);
             int x0 = p[0], y0 = p[1];
             if (cover != null) g.drawImage(cover.img, s(x0) + (s(300) - cover.w) / 2, s(y0) + (s(300) - cover.h) / 2, cover.w, cover.h, null);
             text(t.display(), x0, y0 + 350, fit(t.display(), 34, 24, 300), Color.white, 40);
@@ -2593,7 +2707,7 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
 
         /** Screensaver: black, with a small dim label drifting round the screen. */
         private void paintSaver() {
-            int[] p = saverPos(System.currentTimeMillis());
+            int[] p = saverPos(Clock.now());
             text("WavPack player", p[0], p[1] + 40, 34, new Color(80, 90, 120), 30);
             text("press any key", p[0], p[1] + 90, 26, new Color(60, 68, 95), 30);
         }
@@ -2608,7 +2722,9 @@ public class PlayerXlet implements Xlet, KeyListener, UserEventListener {
                 }
             } else {
                 String t = toast;                                // only messages meant for the listener
-                if (t != null && System.currentTimeMillis() - toastAt < TOAST_MS) src.addElement(t);
+                if (t != null && Clock.now() - toastAt < TOAST_MS) src.addElement(t);
+                String sm = storageMsg;
+                if (sm != null && !sm.equals(t)) src.addElement(sm);
             }
             {
                 for (int i = 0; i < src.size(); i++) {
